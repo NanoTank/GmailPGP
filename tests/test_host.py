@@ -1,0 +1,178 @@
+import concurrent.futures
+import importlib.util
+import json
+import os
+from pathlib import Path
+import struct
+import socket
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("host", ROOT / "native-host/host.py")
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+
+
+class HostTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        from unittest.mock import patch
+        env = patch.dict(os.environ, {"GNUPGHOME": cls.temp.name})
+        env.start()
+        cls.addClassCleanup(env.stop)
+        cls.addClassCleanup(subprocess.run, ["gpgconf", "--kill", "all"], capture_output=True)
+        with socket.socket(socket.AF_UNIX) as probe:
+            try:
+                probe.bind(str(Path(cls.temp.name) / "probe.socket"))
+            except PermissionError:
+                if os.environ.get("GMAILPGP_ALLOW_SOCKET_SKIP") == "1":
+                    raise unittest.SkipTest("The execution sandbox blocks UNIX socket binding.")
+                raise
+        cls.uid = "Fixture Unicode ü <fixture@example.invalid>"
+        cls.gpg("--quick-generate-key", cls.uid, "rsa2048", "sign,encr", "0")
+        cls.rsa = host.keys()[0]["fingerprint"]
+        cls.gpg("--quick-generate-key", "Second <fixture@example.invalid>", "ed25519", "sign", "0",
+                extra=["--yes"])
+        cls.ed = next(k["fingerprint"] for k in host.keys() if k["fingerprint"] != cls.rsa)
+        cls.gpg("--quick-add-key", cls.ed, "cv25519", "encr", "0")
+        cls.cv = next(k["subkeys"][0]["fingerprint"] for k in host.keys() if k["fingerprint"] == cls.ed)
+    @staticmethod
+    def gpg(*args, extra=()):
+        return subprocess.run(["gpg", "--no-options", "--batch", "--pinentry-mode", "loopback",
+                               "--passphrase", "", *extra, *args], check=True, capture_output=True)
+
+    def call(self, operation, **args):
+        return host.dispatch({"op": operation, **args})
+
+    def test_signing_and_verification(self):
+        message = "Grüße 🙂\r\n\r\n- Bindestrich\r\nhttps://example.invalid/\r\n" + "L" * 8000 + "  \n"
+        for fingerprint in (self.rsa, self.ed):
+            signed = self.call("sign", text=message, signer=fingerprint)["text"]
+            verified = self.call("verify", text=signed)["signatures"][0]
+            self.assertEqual((verified["state"], verified["fingerprint"]), ("valid", fingerprint))
+            altered = self.call("verify", text=signed.replace("Grüße", "Hallo"))
+            self.assertEqual(altered["signatures"][0]["state"], "bad_signature")
+            with self.assertRaisesRegex(host.Failure, "already_protected"):
+                self.call("sign", text=signed, signer=fingerprint)
+
+    def test_encryption_and_integrity(self):
+        message = "Ü" * 30000 + "\n- 🙂"
+        for recipients in ([self.rsa], [self.cv], [self.rsa, self.cv]):
+            output = self.call("encrypt", recipients=recipients, text=message)["text"]
+            self.assertEqual(self.call("decrypt", text=output)["text"], message)
+            listing = subprocess.run(["gpg", "--no-options", "--batch", "--list-packets"],
+                                     input=output.encode(), capture_output=True).stdout
+            self.assertEqual(listing.count(b"keyid 0000000000000000"), len(recipients))
+            with self.assertRaises(host.Failure):
+                self.call("decrypt", text=output + output)
+        signed = self.call("sign_and_encrypt", recipients=[self.cv], signer=self.ed, text=message)
+        opened = self.call("decrypt", text=signed["text"])
+        self.assertEqual(opened["text"], message)
+        self.assertEqual(opened["signatures"][0]["fingerprint"], self.ed)
+
+    def test_key_constraints(self):
+        self.assertEqual(len([k for k in host.keys() if "fixture@example.invalid" in
+                              str(k["uids"])]), 2)
+        with self.assertRaisesRegex(host.Failure, "unsuitable_key"):
+            self.call("encrypt", text="test", recipients=[self.ed])
+        with self.assertRaisesRegex(host.Failure, "unsuitable_key"):
+            self.call("sign", text="test", signer=self.cv)
+        self.assertTrue(self.call("export_public_key", fingerprint=self.rsa)["text"].startswith(
+            "-----BEGIN PGP PUBLIC KEY BLOCK-----"))
+        self.assertFalse(host.usable(dict(available=True, validity="r", usage="s", expires="")))
+        self.assertFalse(host.usable(dict(available=True, validity="u", usage="s", expires="1")))
+
+    def test_missing_public_key(self):
+        signed = self.call("sign", text="test", signer=self.ed)["text"]
+        with tempfile.TemporaryDirectory() as isolated:
+            old = os.environ["GNUPGHOME"]
+            os.environ["GNUPGHOME"] = isolated
+            try:
+                self.assertEqual(self.call("verify", text=signed)["signatures"][0]["state"], "missing_key")
+            finally:
+                os.environ["GNUPGHOME"] = old
+
+class ProtocolTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.temp.cleanup)
+        subprocess.run(["bash", "scripts/install.sh", "--browser", "chromium", "--browser", "firefox"],
+                       cwd=ROOT, env={**os.environ, "HOME": cls.temp.name, "XDG_DATA_HOME": cls.temp.name,
+                                      "XDG_CONFIG_HOME": cls.temp.name}, check=True, capture_output=True)
+        cls.installed = Path(cls.temp.name) / host.NAME / "host.py"
+        cls.registration = json.loads(cls.installed.with_name("registration.json").read_text())
+        cls.origin = "chrome-extension://" + cls.registration["chromium"] + "/"
+
+    def frame(self, payload, *origin, size=None):
+        data = struct.pack("=I", len(payload) if size is None else size) + payload
+        return subprocess.run([sys.executable, self.installed, *origin], input=data, capture_output=True, timeout=10)
+
+    def response(self, process):
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(process.stderr, b"")
+        self.assertEqual(struct.unpack("=I", process.stdout[:4])[0], len(process.stdout) - 4)
+        return json.loads(process.stdout[4:])
+
+    def test_invalid_framing_and_schema(self):
+        for invalid in (b"{", b'{"op":"unknown"}', b'{"op":"get_status","op":"verify"}',
+                        b'{"op":"get_status","extra":true}', b'{"op":"export_secret_key"}',
+                        b'{"op":"sign","text":"TEST","signer":"--output=/tmp/payload; echo fail"}',
+                        b'{"op":"export_public_key","fingerprint":"../../private"}'):
+            result = self.response(self.frame(invalid, self.origin))
+            self.assertFalse(result["ok"])
+            self.assertNotIn("TEST", str(result))
+        for size in (0, 3, 0xffffffff, host.LIMIT + 1):
+            self.assertFalse(self.response(self.frame(b"{}", self.origin, size=size))["ok"])
+        self.assertFalse(self.response(self.frame(json.dumps({
+            "op": "verify", "text": "x" * (host.TEXT + 1)
+        }).encode(), self.origin))["ok"])
+
+    def test_browser_id_and_parallel_calls(self):
+        message = b'{"op":"get_status"}'
+        unauthorized = self.frame(message, "chrome-extension://invalid/")
+        self.assertEqual((unauthorized.returncode, unauthorized.stdout, unauthorized.stderr), (1, b"", b""))
+        firefox = (self.registration["firefox_manifest"], host.GECKO)
+        self.assertTrue(self.response(self.frame(message, *firefox))["ok"])
+        self.assertEqual(self.frame(message, "/tmp/other.json", host.GECKO).returncode, 1)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(lambda _: self.frame(message, self.origin, "--parent-window=0"), range(8)))
+        self.assertTrue(all(self.response(outcome)["ok"] for outcome in outcomes))
+
+    def test_timeout_and_network_flags(self):
+        from unittest.mock import patch
+        with patch.object(host.shutil, "which", return_value="/usr/bin/sleep"):
+            command = ["/usr/bin/sleep", "10"]
+            original = subprocess.Popen
+            def wrapped(arguments, **kwargs):
+                for flag in ("--disable-dirmngr", "--no-auto-key-retrieve", "--no-auto-key-import",
+                             "--no-auto-key-locate", "--no-options"):
+                    self.assertIn(flag, arguments)
+                return original(command, **kwargs)
+            with patch.object(host.subprocess, "Popen", side_effect=wrapped):
+                with self.assertRaisesRegex(host.Failure, "timeout_or_limit"):
+                    host.run([], timeout=0.02)
+
+    def test_registration_lifecycle(self):
+        with tempfile.TemporaryDirectory() as isolated:
+            env = {**os.environ, "HOME": isolated, "XDG_DATA_HOME": isolated, "XDG_CONFIG_HOME": isolated}
+            commands = ["--browser", "chrome", "--browser", "chromium", "--browser", "firefox", "--browser", "brave"]
+            for _ in range(2):
+                subprocess.run(["bash", "scripts/install.sh", *commands], cwd=ROOT, env=env,
+                               check=True, capture_output=True)
+            directory = Path(isolated) / "chromium/NativeMessagingHosts"
+            foreign = directory / "other.json"
+            foreign.write_text("{}")
+            subprocess.run(["bash", "scripts/uninstall.sh", *commands], cwd=ROOT, env=env,
+                           check=True, capture_output=True)
+            self.assertEqual(foreign.read_text(), "{}")
+            self.assertFalse((Path(isolated) / host.NAME / "host.py").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
