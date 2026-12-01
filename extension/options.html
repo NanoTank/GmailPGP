@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GmailPGP</title>
+  <link rel="stylesheet" href="page.css">
+  <script defer src="api.js"></script>
+  <script defer src="options.js"></script>
+</head>
+<body>
+  <h1>GmailPGP</h1>
+  <form>
+    <label><input id="enabled" type="checkbox"> <span data-label="enabled"></span></label>
+    <label><input id="sign" type="checkbox"> <span data-label="sign"></span></label>
+    <label><input id="verify" type="checkbox"> <span data-label="verify"></span></label>
+    <label><input id="remember" type="checkbox"> <span data-label="remember"></span></label>
+    <label><span data-label="language"></span>
+      <select id="language"><option value="auto" data-label="auto"></option><option value="de">Deutsch</option><option value="en">English</option></select>
+    </label>
+    <h2 data-label="key"></h2>
+    <label><span data-label="defaultKey"></span><select id="signer"></select></label>
+    <label><span data-label="account"></span><input id="account" type="email" placeholder=""></label>
+    <label><span data-label="accountKey"></span><select id="accountSigner"></select></label>
+    <p id="mapping"></p>
+    <p id="warning" data-label="warning"></p>
+    <button id="save" type="submit" data-label="save"></button>
+    <button id="connect" type="button" data-label="connect"></button>
+    <p id="status" role="status" aria-live="polite"></p>
+  </form>
+  <details><summary data-label="keyList"></summary><ul id="keys"></ul></details>
+</body>
+</html>

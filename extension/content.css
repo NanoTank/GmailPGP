@@ -1,0 +1,15 @@
+.gmailpgp-compose, .gmailpgp-result {
+  color-scheme: light dark;
+  color: light-dark(#202124, #f1f3f4);
+  background: light-dark(#f4f7fb, #202124);
+  border: 1px solid light-dark(#c4c7c5, #5f6368);
+  border-radius: .45rem;
+  font: 13px system-ui, sans-serif;
+  padding: .3rem .5rem;
+}
+.gmailpgp-compose { display: inline-flex; gap: .45rem; align-items: center; margin-inline-start: .4rem; }
+.gmailpgp-compose label { white-space: nowrap; }
+.gmailpgp-compose input { vertical-align: middle; }
+.gmailpgp-status { max-width: 22rem; }
+.gmailpgp-result { margin-block: .4rem; overflow-wrap: anywhere; }
+.gmailpgp-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }

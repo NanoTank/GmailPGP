@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: 3rem auto; padding: 0 1.3rem; max-width: 62rem; }
+form { display: grid; gap: .75rem; }
+select, input, button { font: inherit; max-width: 100%; }
+select, input[type="email"] { display: block; margin-top: .3rem; width: min(100%, 55rem); }
+button { justify-self: start; padding: .3rem .7rem; }
+p, li, pre { overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; }
