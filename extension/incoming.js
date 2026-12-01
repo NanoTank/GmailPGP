@@ -5,6 +5,8 @@
   const BEGIN = "-----BEGIN PGP SIGNED MESSAGE-----";
   const SIGNATURE = "-----BEGIN PGP SIGNATURE-----";
   const END = "-----END PGP SIGNATURE-----";
+  const ENCRYPTED = "-----BEGIN PGP MESSAGE-----";
+  const END_ENCRYPTED = "-----END PGP MESSAGE-----";
   const runs = new WeakMap();
   const tracked = new Set();
   const pending = new Set();
@@ -34,13 +36,47 @@
       } else if (start >= 0 && signature >= 0 && raw === END) {
         const separator = lines.indexOf("", start + 1);
         if (separator > start && separator < signature) {
-          const content = lines.slice(separator + 1, signature).map(line => line.replace(/^- /, "")).join("\n");
-          result.push({armor: lines.slice(start, index + 1).join("\n"), content});
+          result.push(lines.slice(start, index + 1).join("\n"));
         }
         start = -1;
       }
     }
     return result;
+  }
+  function encrypted(value) {
+    const lines = value.replace(/\r\n/g, "\n").split("\n");
+    const result = [];
+    let start = -1;
+    for (const [index, line] of lines.entries()) {
+      if (line === ENCRYPTED) start = index;
+      else if (line === END_ENCRYPTED && start >= 0) {
+        result.push(lines.slice(start, index + 1).join("\n"));
+        start = -1;
+      }
+    }
+    return result;
+  }
+  function showEncrypted(panel, armor) {
+    const button = el("button", t("Decrypt", "Entschlüsseln"));
+    button.type = "button";
+    const hint = el("span");
+    hint.setAttribute("role", "status");
+    button.addEventListener("click", async event => {
+      if (!event.isTrusted || !panel.isConnected) return;
+      button.disabled = true;
+      try {
+        const response = await request({op: "open_viewer", text: armor, ticket: crypto.randomUUID()});
+        if (!response?.ok) hint.textContent = error(prefs.language, response?.error);
+        else hint.textContent = "";
+      } catch {
+        hint.textContent = error(prefs.language, "host_unavailable");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    const row = el("p");
+    row.append(button, hint);
+    panel.append(row);
   }
   function sender(body) {
     const message = body.closest(MESSAGE);
@@ -94,7 +130,7 @@
   function render(body) {
     if (!body.isConnected || body.closest('[contenteditable="true"], [contenteditable="plaintext-only"]')) return;
     const previous = runs.get(body);
-    if (!prefs?.enabled || !prefs.verify || !body.getClientRects().length) {
+    if (!prefs?.enabled || !body.getClientRects().length) {
       if (previous) {
         previous.panel.remove();
         runs.delete(body);
@@ -105,21 +141,28 @@
     const address = sender(body);
     const language = prefs.language;
     if (previous?.panel.isConnected && previous.value === value && previous.address === address &&
-        previous.language === language) return;
+        previous.language === language && previous.verify === prefs.verify) return;
     previous?.panel.remove();
     const panel = el("aside");
     panel.className = "gmailpgp-result";
-    const run = {value, address, language, panel};
+    const run = {value, address, language, panel, verify: prefs.verify};
     runs.set(body, run);
     tracked.add(body);
     body.insertAdjacentElement("afterend", panel);
     const oversized = value.length > 500_000;
+    const cipherBlocks = oversized ? [] : encrypted(value);
+    for (const armor of cipherBlocks.slice(0, 8)) showEncrypted(panel, armor);
+    if (cipherBlocks.length > 8) panel.append(el("p", t("Additional encrypted blocks were skipped.", "Weitere verschlüsselte Blöcke wurden übersprungen.")));
+    if (!prefs.verify) {
+      if (!panel.childElementCount) panel.hidden = true;
+      return;
+    }
     const blocks = oversized ? [] : parse(value);
     if (!blocks.length) {
       const partial = value.includes(BEGIN);
-      panel.textContent = oversized || partial
+      panel.append(el("p", oversized || partial
         ? t("? Signature block cannot be extracted safely", "? Signaturblock lässt sich nicht sicher extrahieren")
-        : t("○ No inline OpenPGP signature", "○ Keine Inline-OpenPGP-Signatur");
+        : t("○ No inline OpenPGP signature", "○ Keine Inline-OpenPGP-Signatur")));
       return;
     }
     for (const [index, block] of blocks.slice(0, 8).entries()) {
@@ -129,8 +172,7 @@
       const details = el("details");
       details.append(el("summary", t("Covered text · block ", "Erfasster Text · Block ") + (index + 1)),
         el("p", t("The status applies only to this block. Trailing spaces and line endings are canonicalized by OpenPGP.",
-          "Der Status gilt nur für diesen Block. OpenPGP normalisiert Zeilenenden und nachgestellte Leerzeichen.")),
-        el("pre", block.content));
+          "Der Status gilt nur für diesen Block. OpenPGP normalisiert Zeilenenden und nachgestellte Leerzeichen.")));
       card.append(indicator, details);
       panel.append(card);
       if (jobs.length >= 100) {
@@ -142,7 +184,7 @@
       jobs.push({current, async run() {
         let response;
         try {
-          response = await request({op: "verify", text: block.armor});
+          response = await request({op: "verify", text: block});
         } catch {
           response = {ok: false, error: "host_unavailable"};
         }
@@ -152,6 +194,7 @@
           return;
         }
         indicator.textContent = response.signatures.map(signature => verdict(signature, address)).join(" · ");
+        if (typeof response.covered === "string" && response.covered) details.append(el("pre", response.covered));
         const meta = response.signatures.map(describe).filter(item => item.textContent);
         if (meta.length) {
           const list = el("ul");
@@ -186,7 +229,7 @@
     if (element.childElementCount) for (const body of element.querySelectorAll(BODY)) queue(body);
   }
   new MutationObserver(records => {
-    if (!prefs?.enabled || !prefs.verify) return;
+    if (!prefs?.enabled) return;
     for (const change of records) {
       const target = change.target instanceof Element ? change.target : change.target.parentElement;
       if (!target || target.closest(".gmailpgp-result, .gmailpgp-compose")) continue;
@@ -211,7 +254,7 @@
     attributeFilter: ["email", "data-hovercard-id", "aria-expanded", "hidden"]});
   const refresh = () => settings().then(result => {
     prefs = result;
-    if (!initialScan || (prefs.enabled && prefs.verify)) {
+    if (!initialScan || prefs.enabled) {
       initialScan = true;
       for (const body of document.querySelectorAll(BODY)) queue(body);
     } else {

@@ -160,13 +160,17 @@ def keys(secret=False):
     return result
 
 
-def usable(key):
-    return key["available"] and key["validity"] not in {"r", "e", "d", "i"} and "D" not in key["usage"] and (
+def valid_key(key):
+    return key["validity"] not in {"r", "e", "d", "i"} and "D" not in key["usage"] and (
         not key["expires"] or int(key["expires"]) > time.time())
 
 
+def usable(key):
+    return key["available"] and valid_key(key)
+
+
 def selected(fingerprints, usage, secret=False):
-    available = {part["fingerprint"] for key in keys(secret) if key["validity"] not in {"r", "e", "d", "i"}
+    available = {part["fingerprint"] for key in keys(secret) if valid_key(key)
                  for part in [key, *key["subkeys"]] if usable(part) and usage in part["usage"]}
     require(all(fingerprint in available for fingerprint in fingerprints), "unsuitable_key")
 
@@ -199,6 +203,28 @@ def signatures(records):
     return results
 
 
+def default_signer():
+    """Only suggest an explicitly configured complete fingerprint."""
+    gpgconf = shutil.which("gpgconf")
+    if not gpgconf:
+        return ""
+    try:
+        proc = subprocess.run([gpgconf, "--list-options", "gpg"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True,
+                              env={**os.environ, "LC_ALL": "C"})
+        for line in proc.stdout.split(b"\n"):
+            if not line.startswith(b"default-key:"):
+                continue
+            fields = line.split(b":", 9)
+            if len(fields) == 10 and fields[9].startswith(b'"'):
+                value = fields[9][1:].decode("ascii").removesuffix("!").upper()
+                if FPR.fullmatch(value):
+                    return value
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def dispatch(request):
     op = validate(request)
     if op == "get_status":
@@ -207,7 +233,10 @@ def dispatch(request):
         require(rc == 0 and version and tuple(map(int, version.groups())) >= (2, 4, 0), "gpg_version")
         return {"host": VERSION, "gpg": ".".join(version.groups())}
     if op.startswith("list_"):
-        return {"keys": keys(op == "list_secret_keys")}
+        result = {"keys": keys(op == "list_secret_keys")}
+        if op == "list_secret_keys":
+            result["default_signer"] = default_signer()
+        return result
     if op == "export_public_key":
         rc, output, _ = run(["--armor", "--export", request["fingerprint"]])
         require(rc == 0 and output.startswith("-----BEGIN PGP PUBLIC KEY BLOCK-----"), "missing_key")
@@ -220,9 +249,12 @@ def dispatch(request):
     if op == "verify":
         require(message.startswith("-----BEGIN PGP SIGNED MESSAGE-----\n") and
                 message.rstrip("\r\n").endswith("-----END PGP SIGNATURE-----"), "invalid_armor")
-        rc, _, records = run(["--verify", "-"], data)
+        rc, covered, records = run(["--output", "-", "--verify", "-"], data)
         results = signatures(records)
-        return {"signatures": results or [{"state": "verify_error"}]}
+        if rc != 0:
+            results = [result if result["state"] != "valid" else {"state": "verify_error"}
+                       for result in results]
+        return {"signatures": results or [{"state": "verify_error"}], "covered": covered}
     if op == "decrypt":
         require(message.count("-----BEGIN PGP MESSAGE-----") == 1 and
                 message.count("-----END PGP MESSAGE-----") == 1 and
@@ -231,11 +263,16 @@ def dispatch(request):
         rc, output, records = run(["--decrypt", "-"], data)
         tags = dict(records)
         require("BADMDC" not in tags and "ERRMDC" not in tags, "integrity_failed")
-        require(all(sum(code == marker for code, _ in records) == 1
-                    for marker in ("BEGIN_DECRYPTION", "END_DECRYPTION", "PLAINTEXT", "DECRYPTION_OKAY"))
-                and tags.get("DECRYPTION_INFO", "").split()[:1] == ["2"]
-                and "GOODMDC" in tags, "missing_secret_key" if "NO_SECKEY" in tags else "decryption_failed")
-        require(rc == 0 or any(tag in tags for tag in ("NO_PUBKEY", "BADSIG", "ERRSIG")), "decryption_failed")
+        sequence = [code for code, _ in records
+                    if code in {"BEGIN_DECRYPTION", "DECRYPTION_INFO", "PLAINTEXT", "DECRYPTION_OKAY", "END_DECRYPTION"}]
+        info = tags.get("DECRYPTION_INFO", "").split()
+        integrity = info[:1] == ["2"] and info[2:3] in ([], ["0"]) and "GOODMDC" in tags
+        require(sequence == ["BEGIN_DECRYPTION", "DECRYPTION_INFO", "PLAINTEXT",
+                             "DECRYPTION_OKAY", "END_DECRYPTION"] and integrity and
+                "DECRYPTION_FAILED" not in tags,
+                "missing_secret_key" if "NO_SECKEY" in tags else "decryption_failed")
+        require(rc == 0 or (rc == 1 and any(tag in tags for tag in ("NO_PUBKEY", "BADSIG", "ERRSIG"))),
+                "decryption_failed")
         return {"text": output, "signatures": signatures(records)}
 
     args = ["--armor", "--output", "-"]
@@ -244,7 +281,7 @@ def dispatch(request):
         args += ["--local-user", request["signer"] + "!"]
     if "recipients" in request:
         selected(request["recipients"], "e")
-        args += ["--trust-model", "always", "--throw-keyids", "--force-mdc", "--compress-algo", "none"]
+        args += ["--rfc4880", "--trust-model", "always", "--throw-keyids", "--compress-algo", "none"]
         for fingerprint in request["recipients"]:
             args += ["--recipient", fingerprint + "!"]
         args += ["--encrypt"]
@@ -264,6 +301,20 @@ def authorized(args, chromium_id, firefox_manifest):
     return args in ([origin], [origin, "--parent-window=0"], [firefox_manifest, GECKO])
 
 
+def read_exact(size, deadline):
+    data = bytearray()
+    fd = sys.stdin.fileno()
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_READ)
+        while len(data) < size:
+            remaining = deadline - time.monotonic()
+            require(remaining > 0 and selector.select(remaining), "timeout_or_limit")
+            chunk = os.read(fd, min(size - len(data), 65536))
+            require(chunk)
+            data.extend(chunk)
+    return data
+
+
 def main():
     # The installer supplies fixed identifiers in a sibling file, never in the request.
     with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "registration.json"), encoding="utf-8") as file:
@@ -271,12 +322,11 @@ def main():
     if not authorized(sys.argv[1:], config["chromium"], config["firefox_manifest"]):
         return 1
     try:
-        header = sys.stdin.buffer.read(4)
-        require(len(header) == 4)
+        deadline = time.monotonic() + 10
+        header = read_exact(4, deadline)
         size, = struct.unpack("=I", header)
         require(0 < size <= LIMIT)
-        payload = sys.stdin.buffer.read(size)
-        require(len(payload) == size)
+        payload = read_exact(size, deadline)
         response = {"ok": True, **dispatch(json.loads(payload.decode("utf-8"), object_pairs_hook=unique_pairs))}
     except Failure as error:
         response = {"ok": False, "error": str(error)}

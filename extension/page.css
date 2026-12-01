@@ -6,3 +6,6 @@ select, input[type="email"] { display: block; margin-top: .3rem; width: min(100%
 button { justify-self: start; padding: .3rem .7rem; }
 p, li, pre { overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; }
+form[hidden] { display: none; }
+textarea { font: 1rem monospace; width: min(100%, 55rem); resize: vertical; }
+#recipients > label { display: block; margin-block: .6rem; }

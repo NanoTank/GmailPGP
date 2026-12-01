@@ -5,13 +5,18 @@
   const labels = {
     enabled: ["Enable GmailPGP", "GmailPGP aktivieren"],
     sign: ["Sign new outgoing messages by default", "Ausgehende Nachrichten standardmäßig signieren"],
+    encrypt: ["Encrypt outgoing messages by default", "Ausgehende Nachrichten standardmäßig verschlüsseln"],
+    ownKey: ["Optional own encryption key fingerprint", "Optionaler Fingerabdruck des eigenen Verschlüsselungsschlüssels"],
     verify: ["Verify incoming signatures automatically", "Eingehende Signaturen automatisch prüfen"],
-    remember: ["Remember the last signing selection", "Letzte Signaturauswahl merken"],
+    remember: ["Remember the last protection selection", "Letzte Schutzauswahl merken"],
     language: ["Language", "Sprache"], auto: ["Automatic", "Automatisch"],
     key: ["Signing keys", "Signaturschlüssel"],
     defaultKey: ["Default key for accounts without an assignment", "Standardschlüssel für Konten ohne Zuordnung"],
     account: ["Gmail account address", "Gmail-Kontoadresse"],
     accountKey: ["Key for this Gmail account", "Schlüssel für dieses Gmail-Konto"],
+    publicExport: ["Export a public key", "Öffentlichen Schlüssel exportieren"],
+    fingerprint: ["Full fingerprint", "Vollständiger Fingerabdruck"],
+    export: ["Export", "Exportieren"],
     keyList: ["Secret key metadata", "Metadaten privater Schlüssel"],
     warning: ["Inline-PGP protects the body only. The subject, addresses, headers and attachments remain exposed. Enable signing only for the accounts and keys you intend to use.",
       "Inline-PGP schützt den Nachrichtentext. Betreff, Adressen, Header und Anhänge bleiben ungeschützt. Aktiviere das Signieren für die von dir vorgesehenen Konten und Schlüssel."],
@@ -29,8 +34,9 @@
       element.textContent = t(...labels[element.dataset.label]);
     }
   }
-  for (const name of ["enabled", "sign", "verify", "remember"]) $(name).checked = prefs[name];
+  for (const name of ["enabled", "sign", "encrypt", "verify", "remember"]) $(name).checked = prefs[name];
   $("language").value = prefs.language;
+  $("ownKey").value = prefs.ownKey;
   localize();
   const algorithm = part => part.curve || ({1: "RSA", 22: "Ed25519"})[part.algorithm] || part.algorithm;
   const date = value => value ? new Date(Number(value) * 1000).toISOString().slice(0, 10) : "—";
@@ -69,6 +75,9 @@
       keys = result.keys;
       connected = true;
       fill($("signer"), $("signer").value);
+      if (!$("signer").value && fp(result.default_signer) && [...$("signer").options].some(
+        option => option.value === result.default_signer
+      )) $("signer").value = result.default_signer;
       fill($("accountSigner"), $("accountSigner").value);
       $("keys").replaceChildren(...keys.flatMap(key => [key, ...key.subkeys].map(part => {
         const item = document.createElement("li");
@@ -92,12 +101,21 @@
   mappings();
   document.querySelector("form").addEventListener("submit", async event => {
     event.preventDefault();
-    const update = Object.fromEntries(["enabled", "sign", "verify", "remember"].map(name => [name, $(name).checked]));
+    const update = Object.fromEntries(["enabled", "sign", "encrypt", "verify", "remember"].map(name => [name, $(name).checked]));
     if (account()) {
       if ($("accountSigner").value) accounts[account()] = $("accountSigner").value;
       else delete accounts[account()];
     }
     update.language = $("language").value;
+    if (update.remember && !prefs.remember) {
+      update.lastSign = update.sign;
+      update.lastEncrypt = update.encrypt;
+    }
+    update.ownKey = $("ownKey").value.trim().toUpperCase();
+    if (update.ownKey && !fp(update.ownKey)) {
+      setStatus(t("Enter a full encryption key fingerprint.", "Vollständigen Verschlüsselungsschlüssel-Fingerabdruck eingeben."));
+      return;
+    }
     update.signer = $("signer").value;
     update.accounts = {...accounts};
     if (update.enabled && update.sign && (!connected || (!update.signer && !Object.keys(accounts).length))) {
@@ -110,6 +128,25 @@
       setStatus(t("Settings saved.", "Einstellungen gespeichert."));
     } catch {
       setStatus(error(update.language));
+    }
+  });
+  $("export").addEventListener("click", async event => {
+    if (!event.isTrusted) return;
+    $("publicKey").textContent = "";
+    const fingerprint = $("publicFingerprint").value.trim().toUpperCase();
+    if (!fp(fingerprint)) {
+      setStatus(t("Enter a full fingerprint.", "Vollständigen Fingerabdruck eingeben."));
+      return;
+    }
+    $("export").disabled = true;
+    try {
+      const result = await request({op: "export_public_key", fingerprint});
+      if (!result?.ok) throw new Error(result?.error);
+      $("publicKey").textContent = result.text;
+    } catch (failure) {
+      setStatus(error($("language").value, failure.message));
+    } finally {
+      $("export").disabled = false;
     }
   });
   await refresh();

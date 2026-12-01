@@ -5,6 +5,7 @@ import {chromium, firefox} from "playwright";
 const source = name => fileURLToPath(new URL("../extension/" + name, import.meta.url));
 const fixture = fileURLToPath(new URL("fixture.html", import.meta.url));
 const fingerprint = "A".repeat(40);
+const ciphertext = "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----";
 const signed = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nHello Grüße 🙂\n-----BEGIN PGP SIGNATURE-----\n\nAA==\n-----END PGP SIGNATURE-----";
 
 for (const [name, engine] of Object.entries({chromium, firefox})) {
@@ -19,9 +20,10 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
         storage: {local: {get: async defaults => ({...defaults, enabled: true}), set: async () => {}},
           onChanged: {addListener() {}}},
         i18n: {getUILanguage: () => "en"},
-        runtime: {async sendMessage(message) {
+        runtime: {id: "fixture", onMessage: {addListener(handler) { fixtureState.listener = handler; }}, async sendMessage(message) {
           fixtureState.calls.push(message);
-          if (message.op === "verify") return {ok: true, signatures: [{state: "valid", fingerprint,
+          if (["open_editor", "open_viewer"].includes(message.op)) return {ok: true};
+          if (message.op === "verify") return {ok: true, covered: "Hello Grüße 🙂", signatures: [{state: "valid", fingerprint,
             uids: [{value: "Fixture <fixture@example.invalid>", validity: "f"}]}]};
           if (fixtureState.holdNext) {
             fixtureState.holdNext = false;
@@ -42,7 +44,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await page.addScriptTag({path: source("incoming.js")});
     const editor = page.locator("#compose");
     const button = editor.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true});
-    await editor.getByRole("checkbox").waitFor();
+    await editor.getByRole("checkbox", {name: "Sign", exact: true}).waitFor();
     await page.evaluate(() => { window.fixtureState.failure = true; });
     await button.click();
     await page.getByText("GnuPG failed or Pinentry was cancelled.").waitFor();
@@ -73,7 +75,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       document.body.append(replacement);
     });
     const reply = page.locator("#reply");
-    await reply.getByRole("checkbox").uncheck();
+    await reply.getByRole("checkbox", {name: "Sign", exact: true}).uncheck();
     await reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true}).click();
     assert.deepEqual(await page.evaluate(() => window.fixtureState.sent), [signed, "Reply"]);
     await page.evaluate(armor => {
@@ -88,6 +90,47 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     assert.equal(await page.locator(".gmailpgp-result img").count(), 0);
     await page.locator(".gD").evaluate(node => node.setAttribute("email", "different@example.invalid"));
     await page.getByText("sender address does not match the key", {exact: false}).waitFor();
+    const isolated = await browser.newPage();
+    await isolated.goto("file://" + fixture);
+    await isolated.addInitScript(({ciphertext}) => {
+      window.browser = {
+        runtime: {async sendMessage(message) {
+          if (message.op === "initialize") return {ok: true, data: {text: ciphertext, language: "en"}};
+          return {ok: true, text: '<img src=x onerror="globalThis.leaked=true">', signatures: []};
+        }},
+        i18n: {getUILanguage: () => "en"},
+      };
+    }, {ciphertext});
+    await isolated.goto("file://" + source("viewer.html"));
+    await isolated.getByRole("button", {name: "Decrypt locally"}).click();
+    assert.equal(await isolated.locator("pre").textContent(), '<img src=x onerror="globalThis.leaked=true">');
+    assert.equal(await isolated.locator("img").count(), 0);
+
+    await reply.evaluate(root => {
+      root.querySelector('[role=textbox]').textContent = "";
+      const chip = document.createElement("span");
+      chip.setAttribute("email", "fixture@example.invalid");
+      chip.textContent = "Fixture recipient";
+      root.prepend(chip);
+    });
+    const protect = reply.getByRole("checkbox", {name: "Encrypt", exact: true});
+    await protect.check();
+    await reply.getByText("Write the message in the protected tab.").waitFor();
+    await reply.getByRole("textbox").pressSequentially("secret");
+    assert.equal(await reply.getByRole("textbox").innerText(), "");
+    const route = await page.evaluate(ciphertext => {
+      const session = window.fixtureState.calls.findLast(message => message.op === "open_editor");
+      let reply;
+      window.fixtureState.listener({op: "sealed", ticket: session.ticket, text: ciphertext},
+        {id: "fixture"}, value => { reply = value; });
+      return {session, reply};
+    }, ciphertext);
+    assert.deepEqual(route.session.recipients, ["fixture@example.invalid"]);
+    assert.equal(route.session.text, undefined);
+    assert.equal(route.reply.ok, true);
+    await reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true}).click();
+    await page.waitForFunction(() => window.fixtureState.sent.length === 3);
+    assert.deepEqual(await page.evaluate(() => window.fixtureState.sent), [signed, "Reply", ciphertext]);
     console.log(name + " DOM fixture passed");
   } finally {
     await browser.close();

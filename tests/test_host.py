@@ -42,9 +42,9 @@ class HostTest(unittest.TestCase):
         cls.gpg("--quick-add-key", cls.ed, "cv25519", "encr", "0")
         cls.cv = next(k["subkeys"][0]["fingerprint"] for k in host.keys() if k["fingerprint"] == cls.ed)
     @staticmethod
-    def gpg(*args, extra=()):
+    def gpg(*args, extra=(), data=None):
         return subprocess.run(["gpg", "--no-options", "--batch", "--pinentry-mode", "loopback",
-                               "--passphrase", "", *extra, *args], check=True, capture_output=True)
+                               "--passphrase", "", *extra, *args], input=data, check=True, capture_output=True)
 
     def call(self, operation, **args):
         return host.dispatch({"op": operation, **args})
@@ -86,6 +86,42 @@ class HostTest(unittest.TestCase):
             "-----BEGIN PGP PUBLIC KEY BLOCK-----"))
         self.assertFalse(host.usable(dict(available=True, validity="r", usage="s", expires="")))
         self.assertFalse(host.usable(dict(available=True, validity="u", usage="s", expires="1")))
+
+    def test_expired_key(self):
+        uid = "Expired fixture <expired@example.invalid>"
+        self.gpg("--quick-generate-key", uid, "ed25519", "sign", "1d",
+                 extra=["--faked-system-time", "20000101T000000!"])
+        fingerprint = next(key["fingerprint"] for key in host.keys() if uid in str(key["uids"]))
+        signed = self.gpg("--local-user", fingerprint + "!", "--clearsign",
+                          extra=["--faked-system-time", "20000101T000100!"], data=b"old fixture").stdout
+        result = self.call("verify", text=signed.decode())["signatures"]
+        self.assertEqual(result[0]["state"], "expired_key")
+        with self.assertRaisesRegex(host.Failure, "unsuitable_key"):
+            self.call("sign", signer=fingerprint, text="old key")
+
+    def test_revoked_key(self):
+        uid = "Revoked fixture <revoked@example.invalid>"
+        self.gpg("--quick-generate-key", uid, "ed25519", "sign", "0")
+        fingerprint = next(key["fingerprint"] for key in host.keys() if uid in str(key["uids"]))
+        signed = self.call("sign", signer=fingerprint, text="fixture")["text"]
+        certificate = Path(os.environ["GNUPGHOME"]) / "openpgp-revocs.d" / (fingerprint + ".rev")
+        source = certificate.read_bytes()
+        public_revocation = source[source.index(b":-----BEGIN PGP PUBLIC KEY BLOCK-----") + 1:]
+        self.gpg("--import", data=public_revocation)
+        result = self.call("verify", text=signed)["signatures"]
+        self.assertEqual(result[0]["state"], "revoked_key")
+        with self.assertRaisesRegex(host.Failure, "unsuitable_key"):
+            self.call("sign", signer=fingerprint, text="revoked key")
+
+    def test_bad_armor_and_no_plaintext_files(self):
+        with self.assertRaises(host.Failure):
+            self.call("decrypt", text="-----BEGIN PGP MESSAGE-----\n\n!!!\n-----END PGP MESSAGE-----")
+        sentinel = "isolated temporary plaintext marker 017f6a5500"
+        sealed = self.call("encrypt", recipients=[self.cv], text=sentinel)
+        self.assertEqual(self.call("decrypt", text=sealed["text"])["text"], sentinel)
+        for file in Path(os.environ["GNUPGHOME"]).rglob("*"):
+            if file.is_file():
+                self.assertNotIn(sentinel.encode(), file.read_bytes())
 
     def test_missing_public_key(self):
         signed = self.call("sign", text="test", signer=self.ed)["text"]
@@ -157,6 +193,31 @@ class ProtocolTest(unittest.TestCase):
             with patch.object(host.subprocess, "Popen", side_effect=wrapped):
                 with self.assertRaisesRegex(host.Failure, "timeout_or_limit"):
                     host.run([], timeout=0.02)
+
+    def test_integrity_gates_discard_decrypted_output(self):
+        from unittest.mock import patch
+        armor = "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----"
+        good = [("BEGIN_DECRYPTION", ""), ("DECRYPTION_INFO", "2 9 0"), ("PLAINTEXT", "62"),
+                ("DECRYPTION_OKAY", ""), ("GOODMDC", ""), ("END_DECRYPTION", "")]
+        for records in ([*good, ("BADMDC", "")], [*good, ("PLAINTEXT", "62")],
+                        [marker for marker in good if marker[0] != "GOODMDC"], good[1:]):
+            with patch.object(host, "run", return_value=(0, "<not trusted>", records)):
+                with self.assertRaises(host.Failure) as rejected:
+                    host.dispatch({"op": "decrypt", "text": armor})
+                self.assertNotIn("<not trusted>", str(rejected.exception))
+        with patch.object(host, "run", return_value=(0, "text", good)):
+            self.assertEqual(host.dispatch({"op": "decrypt", "text": armor})["text"], "text")
+
+    def test_gpg_default_key_candidate_reads_isolated_configuration(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as isolated:
+            fingerprint = "A" * 40
+            configuration = Path(isolated) / "gpg.conf"
+            configuration.write_text("default-key " + fingerprint + "!\n")
+            with patch.dict(os.environ, {"GNUPGHOME": isolated}):
+                self.assertEqual(host.default_signer(), fingerprint)
+                configuration.write_text("default-key synthetic@example.invalid\n")
+                self.assertEqual(host.default_signer(), "")
 
     def test_registration_lifecycle(self):
         with tempfile.TemporaryDirectory() as isolated:

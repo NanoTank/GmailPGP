@@ -23,9 +23,14 @@ release = bind("JSGlobalContextRelease", None, ptr)
 make_string = bind("JSStringCreateWithUTF8CString", ptr, ctypes.c_char_p)
 release_string = bind("JSStringRelease", None, ptr)
 check = bind("JSCheckScriptSyntax", ctypes.c_bool, ptr, ptr, ptr, ctypes.c_int, ctypes.POINTER(ptr))
+evaluate = bind("JSEvaluateScript", ptr, ptr, ptr, ptr, ptr, ctypes.c_int, ctypes.POINTER(ptr))
+as_string = bind("JSValueToStringCopy", ptr, ptr, ptr, ctypes.POINTER(ptr))
+extract = bind("JSStringGetUTF8CString", ctypes.c_size_t, ptr, ctypes.c_void_p, ctypes.c_size_t)
 context = create(None)
+root = Path(__file__).resolve().parents[1]
+
 try:
-    for source in sorted((Path(__file__).resolve().parents[1] / "extension").glob("*.js")):
+    for source in sorted([*(root / "extension").glob("*.js"), *(root / "tests").glob("*.js")]):
         script = make_string(source.read_bytes())
         try:
             if not check(context, script, None, 1, None):
@@ -33,5 +38,28 @@ try:
             print("Parsed " + source.name)
         finally:
             release_string(script)
+    def run(contents):
+        script = make_string(contents)
+        try:
+            exception = ptr()
+            result = evaluate(context, script, None, None, 1, ctypes.byref(exception))
+            if exception.value:
+                sys.exit("Background fixture execution failed.")
+            return result
+        finally:
+            release_string(script)
+
+    for name in ("tests/background-fixture.js", "extension/api.js", "extension/background.js",
+                 "tests/background-assertions.js"):
+        run((root / name).read_bytes())
+    outcome = as_string(context, run(b"fixtureOutcome"), None)
+    try:
+        buffer = ctypes.create_string_buffer(256)
+        extract(outcome, buffer, len(buffer))
+        if buffer.value != b"passed":
+            sys.exit("Background fixture failed: " + buffer.value.decode())
+        print("Background routing and privacy fixture passed")
+    finally:
+        release_string(outcome)
 finally:
     release(context)

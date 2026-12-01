@@ -22,6 +22,7 @@ def build(browser, destination):
         "version_name": VERSION + " experimental",
         "description": "Experimental local OpenPGP for Gmail",
         "permissions": ["nativeMessaging", "storage"],
+        "action": {"default_title": "GmailPGP"},
         "content_scripts": [{"matches": ["https://mail.google.com/mail/*"],
                              "js": ["api.js", "compose.js", "incoming.js"], "css": ["content.css"],
                              "run_at": "document_start"}],

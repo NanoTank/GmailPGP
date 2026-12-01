@@ -13,6 +13,7 @@
   <form>
     <label><input id="enabled" type="checkbox"> <span data-label="enabled"></span></label>
     <label><input id="sign" type="checkbox"> <span data-label="sign"></span></label>
+    <label><input id="encrypt" type="checkbox"> <span data-label="encrypt"></span></label>
     <label><input id="verify" type="checkbox"> <span data-label="verify"></span></label>
     <label><input id="remember" type="checkbox"> <span data-label="remember"></span></label>
     <label><span data-label="language"></span>
@@ -23,11 +24,18 @@
     <label><span data-label="account"></span><input id="account" type="email" placeholder=""></label>
     <label><span data-label="accountKey"></span><select id="accountSigner"></select></label>
     <p id="mapping"></p>
+    <label><span data-label="ownKey"></span><input id="ownKey" type="text" spellcheck="false" maxlength="64"></label>
     <p id="warning" data-label="warning"></p>
     <button id="save" type="submit" data-label="save"></button>
     <button id="connect" type="button" data-label="connect"></button>
     <p id="status" role="status" aria-live="polite"></p>
   </form>
   <details><summary data-label="keyList"></summary><ul id="keys"></ul></details>
+  <details>
+    <summary data-label="publicExport"></summary>
+    <label><span data-label="fingerprint"></span><input id="publicFingerprint" type="text" spellcheck="false" maxlength="64"></label>
+    <button id="export" type="button" data-label="export"></button>
+    <pre id="publicKey"></pre>
+  </details>
 </body>
 </html>
