@@ -39,6 +39,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     }, {fingerprint, signed});
     await page.addScriptTag({path: source("api.js")});
     await page.addScriptTag({path: source("compose.js")});
+    await page.addScriptTag({path: source("incoming.js")});
     const editor = page.locator("#compose");
     const button = editor.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true});
     await editor.getByRole("checkbox").waitFor();
@@ -75,6 +76,18 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await reply.getByRole("checkbox").uncheck();
     await reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true}).click();
     assert.deepEqual(await page.evaluate(() => window.fixtureState.sent), [signed, "Reply"]);
+    await page.evaluate(armor => {
+      const message = document.querySelector(".adn");
+      const body = message.querySelector(".a3s");
+      body.style.whiteSpace = "pre-wrap";
+      body.textContent = armor + "\nOutside block <img src=x>";
+      message.hidden = false;
+    }, signed);
+    await page.getByText("Valid signature and locally trusted sender identity", {exact: false}).waitFor();
+    assert.equal(await page.locator(".gmailpgp-result pre").textContent(), "Hello Grüße 🙂");
+    assert.equal(await page.locator(".gmailpgp-result img").count(), 0);
+    await page.locator(".gD").evaluate(node => node.setAttribute("email", "different@example.invalid"));
+    await page.getByText("sender address does not match the key", {exact: false}).waitFor();
     console.log(name + " DOM fixture passed");
   } finally {
     await browser.close();
