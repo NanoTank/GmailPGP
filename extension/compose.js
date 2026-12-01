@@ -14,12 +14,13 @@
   const t = (en, de) => text(prefs?.language ?? "auto", en, de);
   const own = element => element.closest(".gmailpgp-compose");
   const label = element => ["data-tooltip", "aria-label", "title"].map(name => element.getAttribute(name) ?? "");
+  const controlLabel = value => value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   function isSend(element) {
-    return label(element).some(value => /^(?:send|senden)(?:\s*\([^)]*\))?$/i.test(value.trim()));
+    return label(element).some(value => /^(?:send|senden)(?:\s*\([^)]*\))?$/i.test(controlLabel(value)));
   }
   function isAlternative(element) {
     return label(element).concat(element.textContent.trim()).some(value =>
-      /^(?:schedule send|(?:more )?send options|senden planen|(?:weitere )?sendeoptionen)(?:\s*\([^)]*\))?$/i.test(value.trim()));
+      /^(?:schedule send|(?:more )?send options|senden planen|(?:weitere )?sendeoptionen)(?:\s*\([^)]*\))?$/i.test(controlLabel(value)));
   }
   const defaultEncrypt = () => prefs?.remember ? prefs.lastEncrypt : prefs?.encrypt;
   const defaultSign = () => prefs?.remember ? prefs.lastSign : prefs?.sign;

@@ -1,0 +1,32 @@
+# Architecture and dependencies
+
+The common JavaScript source is built with Python's standard library. The Chromium manifest uses a Manifest V3 service worker. Firefox's Manifest V3 manifest uses nonpersistent background scripts. Both run the same background logic and use a thin wrapper for callback and Promise APIs. Extension tabs use normal browser placement and never read screen coordinates. The installed host is shared across browsers and uses independent requests so closing one port does not cancel requests in another tab.
+
+```mermaid
+flowchart LR
+  G[Gmail DOM] --> C[Isolated content script]
+  C --> B[Extension background]
+  E[Protected editor] --> B
+  B --> V[Protected viewer]
+  B <-->|Native Messaging stdio| H[Python host]
+  H <-->|pipes and status FD| P[GnuPG]
+  P <--> A[GPG-Agent and Pinentry]
+  B -->|sealed armor| C
+  C -->|signed text or armor| G
+```
+
+The host reads a native-endian 32-bit length followed by strict UTF-8 JSON. Frames are capped at 1,000,000 bytes. Message text and GnuPG file output are capped at 120,000 bytes. Armor expansion reduces the practical maximum for encryption. One process handles one request with arguments constrained to known operations and exact fingerprints. Status records come from a dedicated descriptor and key listings use the GnuPG colon protocol. Verification returns the covered text extracted by GnuPG. Decryption withholds the text until it sees a complete MDC-protected decryption sequence. AEAD and messages without MDC are currently rejected.
+
+The installer registers separate manifests. Chromium-based browsers accept an exact origin in `allowed_origins` and provide an origin argument. Firefox accepts a fixed `allowed_extensions` ID and passes its manifest path plus add-on ID. These values identify browser-launched calls. Local processes can spoof arguments.
+
+Runtime dependencies are Linux, Python 3.9 or newer, GnuPG 2.4.0 or newer (2.x), GPG-Agent, a desktop graphical Pinentry for locked keys, and Chrome/Chromium 120+, Firefox 140+ or compatible Brave. The package builder uses Python's zip, gzip and tar implementations. Automated DOM tests use Node.js and Playwright as development dependencies. The optional offline syntax check uses the system JavaScriptCoreGTK library.
+
+Flatpak and Snap browsers have independent filesystem confinement. Mozilla documents native-messaging support through an available XDG WebExtensions portal or native messaging proxy. Support depends on browser build and host portal/proxy availability. Confined Chromium and Brave are unverified, and generally require different host integration. This installer targets ordinary desktop packages and does not change sandbox settings.
+
+- [Chromium Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+- [Firefox Native Messaging](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Native_messaging)
+- [Firefox Manifest V3 background](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/background)
+- [Mozilla confined Firefox design](https://firefox-source-docs.mozilla.org/toolkit/components/extensions/webextensions/native-messaging-portal-design.html)
+- [Chromium portal support tracker](https://issues.chromium.org/issues/40275910)
+- [GnuPG command and option reference](https://gnupg.org/documentation/manuals/gnupg24/gpg.1.html)
+- [Machine-readable GnuPG interface](https://github.com/gpg/gnupg/blob/master/doc/DETAILS)

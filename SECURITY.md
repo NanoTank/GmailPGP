@@ -1,0 +1,36 @@
+# Security and threat model
+
+This is an experimental development build. Keep your usual workflow for sensitive messages until the Gmail delivery tests and an independent review are complete. Report vulnerabilities privately through GitHub’s private vulnerability reporting facility when available. Use synthetic keys and messages in reports and omit confidential data.
+
+## Boundaries
+
+| Component | Trust and data |
+| --- | --- |
+| Gmail page | Controls its DOM, transport, metadata and draft persistence. It sees unsigned or signed drafts and final ciphertext. A compromised Gmail page can forge visible sender or recipient metadata, change a draft, remove GmailPGP controls or bypass event interception. |
+| Content scripts | Run in the browser’s isolated script world. They read Gmail DOM text and addressing, intercept recognized events, render verification using text nodes and relay signed or encrypted armor. Their DOM output is visible to Gmail. |
+| Extension background | Validates the browser-supplied extension ID and source URL and restricts operations by caller. Routes ciphertext to a specific top-level Gmail tab. The originating compose state checks a random single-use ticket and a fresh header snapshot. |
+| Extension tabs | The isolated editor and viewer have extension origins and are not listed as web-accessible resources. The editor sends plaintext to the background to encrypt. Only ciphertext returns to Gmail. The viewer receives decrypted plaintext from the background and inserts it as text. |
+| Native host | Accepts a single bounded stdio request with a fixed schema. Browser registration and matching launch arguments identify allowed extensions. Command and arguments are fixed except for validated fingerprints. GnuPG stdout and dedicated machine-readable status output are bounded and held in memory. |
+| Local GnuPG, Agent and Pinentry | Handle keys and passphrases. The agent’s existing cache and program selection apply. Expired and revoked keys are excluded from new operations where GnuPG reports them. Old keys remain available to GnuPG for decrypting history. |
+
+Browser allowlists and command-line validation are not a security boundary against an already compromised local user process. Such a process can imitate launch arguments, replace accessible executable or configuration files, inspect memory, or interact with the local GPG-Agent. A compromised extension or browser can also access data and initiate privileged operations. Installed extension files and the browser’s permission to load unpacked extensions must be protected.
+
+## Browser permissions
+
+- `nativeMessaging` connects the background process to the local GnuPG host.
+- `storage` stores flags, language and configured account-to-fingerprint associations. Message bodies, encrypted draft payloads and viewer results are not written to extension storage.
+- The content script match is restricted to `https://mail.google.com/mail/*`. It grants the extension access to those page contents. There is no Gmail API, OAuth, external messaging, telemetry, dynamic script download, broad tab permission or network endpoint.
+
+Messages and keys are never logged by the host. Plaintext in extension tabs can still be exposed by browser features, local crash dumps, input methods, OS memory, swap, other privileged software or screenshots. Use a trustworthy browser and desktop session.
+
+## Sending and identity
+
+Event interception depends on Gmail's DOM and event handling. Protected drafts use recognized send controls and block known send shortcuts and scheduled-send actions. Site code, unfamiliar controls, compose reconstruction, unfamiliar Gmail UI languages and asynchronous Gmail changes can defeat DOM-based protection. GmailPGP validates local inserted text and cannot verify the MIME body Gmail subsequently transmits. The only confirmation of delivery and signature preservation is Gmail's own confirmation followed by independent verification of the received message.
+
+The signing option reads the existing Gmail draft, so Gmail may already have the complete text. The encrypted workflow uses a separate editor for a blank Gmail draft. Removing text typed into Gmail does not erase any draft copies already uploaded to Google. The compose guard blocks normal typing and paste in recognized protected bodies. It cannot stop site scripts or unrelated browser extensions writing into those bodies.
+
+Inline-PGP excludes subject, addressing, headers, attachments and text outside each armor block. Clearsign canonicalizes trailing whitespace and line endings. On encrypted messages, the editor requires a confirmation that there are no attachments, and the compose adapter blocks detected attachments. Gmail DOM detection cannot guarantee that all attachment controls are recognized. BCC is handled by hiding every OpenPGP recipient key ID. The number of recipient packets and metadata carried by Gmail may still be observable.
+
+Encryption bypasses GnuPG’s trust prompt for explicitly confirmed exact fingerprints. A Gmail address or a key UID alone does not establish key ownership. Validate fingerprints independently with each recipient. Verification separates signature validity, matching Gmail sender address and matching UID validity from GnuPG’s local trust data.
+
+The host starts GnuPG with its option file disabled and disables Dirmngr, automatic key lookup and automatic key import. It uses the existing keyring and local agent. Agent, smartcard, system or browser configuration remains part of the trust boundary. The host sets a 90-second limit per GnuPG subprocess and a parent-death signal for the GnuPG child. A detached agent or Pinentry may outlive that child and should be dismissed locally.

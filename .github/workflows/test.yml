@@ -1,0 +1,22 @@
+name: GmailPGP tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Native host and packaging
+        run: python3 -m unittest discover -s tests -v
+      - name: Check JavaScript syntax
+        run: for source in extension/*.js tests/*.mjs; do node --check "$source" || exit; done
+      - name: Install browser fixture dependencies
+        run: |
+          npm install --no-save playwright@1.55.1
+          npx playwright install --with-deps chromium firefox
+      - name: Chromium and Firefox fixtures
+        run: node tests/browser.mjs
