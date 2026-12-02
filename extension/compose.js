@@ -66,8 +66,6 @@
   const armourPattern = /^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----$/;
   const gmailSignature = ".gmail_signature, [data-smartmail=gmail_signature]";
   const quoted = ".gmail_quote, .gmail_quote_container, [data-smartmail=gmail_quote], blockquote";
-  const previousPlaintext = () => t("Text previously entered in Gmail may already have been saved by Google.",
-    "Zuvor in Gmail eingegebener Text wurde möglicherweise bereits bei Google gespeichert.");
   const hasAttachment = root => root.querySelector(
     '[download], [data-attachment-id], .dL, [aria-label^="Remove attachment"], [aria-label^="Anhang entfernen"]'
   );
@@ -89,7 +87,8 @@
     if (!value) return;
     const existing = normalized(body.innerText);
     if (/(?:^|\n)-----BEGIN PGP /.test(existing)) return;
-    if (("\n" + existing + "\n").includes("\n" + value + "\n") || body.querySelector(gmailSignature)) {
+    if (signatureStart(existing, value) >= 0 || ("\n" + existing + "\n").includes("\n" + value + "\n") ||
+        draftIds(root).length || body.querySelector(gmailSignature)) {
       signature.attempted = true;
       return;
     }
@@ -102,17 +101,37 @@
     let quote = body.querySelector(quoted);
     while (quote && quote.parentElement !== body) quote = quote.parentElement;
     signature.attempted = true;
-    signature.inserted = {node, html: node.innerHTML, value, mode};
     body.insertBefore(node, quote);
     body.dispatchEvent(new Event("input", {bubbles: true}));
   }
-  function transferable(root, state) {
-    const entry = state.signature.inserted;
-    if (!entry || entry.node.parentElement !== state.body || entry.node.outerHTML !== "<div>" + entry.html + "</div>" ||
-        signatureFor(root, state, entry.mode) !== entry.value) return null;
-    const remainder = [...state.body.childNodes].filter(node => node !== entry.node);
-    return remainder.every(node => node.nodeType === Node.TEXT_NODE ? !node.data.trim() :
-      node.nodeType === Node.ELEMENT_NODE && ["<br>", "<div><br></div>"].includes(node.outerHTML)) ? entry : null;
+  function signatureStart(value, configured) {
+    if (!configured) return -1;
+    const clean = line => line.replace(/[ \t]+$/, "");
+    const lines = value.split("\n");
+    const signature = configured.trimEnd().split("\n").map(clean);
+    let end = lines.length;
+    while (end && !clean(lines[end - 1])) end--;
+    const start = end - signature.length;
+    if (start < 0 || !signature.every((line, index) => line === clean(lines[start + index]))) return -1;
+    if (lines.slice(0, start).some((_, index) =>
+      signature.every((line, part) => line === clean(lines[index + part] ?? "")))) return -1;
+    return start;
+  }
+  function editorContent(root, state, original) {
+    const reply = replyDraft(root, state.body);
+    const owner = !state.signature.account || state.signature.account === account() ? account() : "";
+    const mode = PGP.encryptedSignatureMode(prefs.emailSignatures);
+    const configured = PGP.signatureValue(prefs, owner, reply);
+    const start = signatureStart(original, configured);
+    const exact = start >= 0;
+    const message = exact ? original.split("\n").slice(0, start).join("\n").replace(/\n{1,2}$/, "") : original;
+    const add = exact || (!original.trim() && !state.signature.attempted && !draftIds(root).length);
+    return {
+      message, owner, reply,
+      initialText: mode === "encrypted" && add && configured ? (message ? message + "\n\n" : "") + configured : message,
+      publicSignature: mode === "public" && add ? configured : "",
+      publicAllowed: mode === "public",
+    };
   }
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
   const address = value => /^[^<>\s@,]+@[^<>\s@,]+$/.test(value ?? "") && value.length <= 254;
@@ -122,14 +141,20 @@
     const value = (group?.getAttribute("name") ?? group?.getAttribute("aria-label") ?? "").toLowerCase();
     return value === "an" ? "to" : value;
   };
-  function encryptionCheck(root, body, expected = "", {ignored = false, requireVisible = true} = {}) {
+  function encryptionCheck(root, body, expected = "", {original, publicSignature = "", requireVisible = true} = {}) {
     if (hasAttachment(root)) return {issue: "attachment"};
-    if (!expected && body.querySelector(gmailSignature)) return {issue: "gmail_signature"};
     const content = normalized(body.innerText);
-    if (expected && content !== expected) return {issue: "ciphertext_changed"};
-    if (expected && !plain(body)) return {issue: "ciphertext_format"};
-    if (!expected && !ignored && (content.trim() || body.textContent.trim())) return {issue: "body_not_empty"};
-    if (!expected && !ignored && !plain(body)) return {issue: "empty_body_structure"};
+    if (original !== undefined) {
+      if (body.innerHTML !== original.html || content !== original.visible) return {issue: "body_changed"};
+    } else if (expected) {
+      if (content.slice(0, expected.length) !== expected ||
+          (content.length > expected.length && content[expected.length] !== "\n")) return {issue: "ciphertext_changed"};
+      if (content.slice(expected.length) !== (publicSignature ? "\n\n" + publicSignature : "")) return {issue: "public_signature_changed"};
+      if (!plain(body)) return {issue: "ciphertext_format"};
+    } else {
+      if (content.trim() || body.textContent.trim()) return {issue: "body_not_empty"};
+      if (!plain(body)) return {issue: "empty_body_structure"};
+    }
     const localHeader = element => !body.contains(element) && !own(element) && element.closest(ROOT) === root &&
       !element.closest(fromSelector + ', [role="menu"], [role="listbox"]');
     const chips = [...root.querySelectorAll("[email]")].filter(localHeader);
@@ -155,12 +180,12 @@
   function invalidate(state) {
     state.ticket = "";
     state.sealed = "";
+    state.publicSignature = "";
     state.readyToSend = false;
     state.route = null;
   }
   function showEncryptionIssue(state, issue) {
-    const warning = ["body_not_empty", "gmail_signature"].includes(issue) ? " " + previousPlaintext() : "";
-    status(state, PGP.encryptionDiagnostic(prefs?.language ?? "auto", "prepare", issue) + warning);
+    handoffFailure(state, "prepare", issue);
   }
   function expireTicket(reference, ticket) {
     setTimeout(() => {
@@ -173,30 +198,30 @@
     }, 31 * 60_000);
   }
   async function openEditor(root, state) {
-    if (state.opening || state.sealed) return;
+    if (state.opening || state.ticket || state.sealed) return;
     const pair = compose(root);
     if (!pair) {
       showEncryptionIssue(state, composeParts(root).bodies.length === 1 ? "send_ambiguous" : "body_ambiguous");
       return;
     }
     Object.assign(state, pair);
-    const entry = transferable(root, state);
-    const initial = encryptionCheck(root, state.body, "", {ignored: !!entry});
+    const body = state.body;
+    const original = {html: body.innerHTML, visible: normalized(body.innerText)};
+    const initial = encryptionCheck(root, body, "", {original});
     if (initial.issue) {
       showEncryptionIssue(state, initial.issue);
       return;
     }
-    const route = {...encryptionSnapshot(root, state.body), ...initial, sign: state.sign};
-    if (entry) {
-      const confirmed = window.confirm(t(
-        "Move the GmailPGP signature from this draft into the protected editor?",
-        "Die GmailPGP-Signatur aus diesem Entwurf in den geschützten Editor verschieben?") + "\n\n" + previousPlaintext());
-      if (!confirmed) return;
-      if (states.get(root) !== state || !state.encrypt || !prefs?.enabled || transferable(root, state) !== entry) return;
-      entry.node.remove();
-      state.signature.transfer = entry.mode;
-      state.body.dispatchEvent(new Event("input", {bubbles: true}));
+    const value = plain(body) ? original.visible : richText(body, state);
+    if (value === null || (!value.trim() && body.textContent.trim()) || /(?:^|\n)-----BEGIN PGP /.test(value)) {
+      showEncryptionIssue(state, value && /(?:^|\n)-----BEGIN PGP /.test(value) ? "already_protected" : "draft_format");
+      return;
     }
+    const content = editorContent(root, state, value);
+    const route = {...encryptionSnapshot(root, body), ...initial, sign: state.sign, original};
+    if (content.message.trim() && !window.confirm(t(
+      "The message text already entered in Gmail may have been stored unencrypted by Google. Do you still want to move it to the protected editor and encrypt it?",
+      "Der bisher in Gmail eingegebene Nachrichtentext wurde möglicherweise bereits unverschlüsselt bei Google gespeichert. Möchtest du ihn trotzdem in den geschützten Editor übernehmen und verschlüsseln?"))) return;
     const ticket = crypto.randomUUID();
     state.route = route;
     const issue = routeIssue(root, state, "", "prepare");
@@ -212,23 +237,24 @@
     state.sealed = "";
     status(state, t("Opening the protected editor…", "Geschützter Editor wird geöffnet…"));
     try {
-      const owner = state.signature.account && state.signature.account !== account() ? "" : account();
-      const reply = replyDraft(root, state.body);
-      const mode = state.signature.transfer || (state.signature.attempted ? "" : "encrypted");
-      const result = await request({op: "open_editor", ticket, recipients, account: owner, reply, signatureMode: mode});
+      const {initialText, publicSignature, publicAllowed, owner, reply} = content;
+      const result = await request({op: "open_editor", ticket, recipients, initialText, publicSignature, publicAllowed, account: owner, reply});
       if (!result?.ok) throw new Error(result?.error);
       if (state.ticket === ticket && !state.sealed) status(state, t("Write the message in the protected tab.", "Nachricht im geschützten Tab schreiben."));
     } catch (failure) {
       if (state.ticket !== ticket) return;
       invalidate(state);
-      handoffFailure(state, "prepare", failure.message === "host_unavailable" ? "host_unavailable" : "protected_open_failed");
+      handoffFailure(state, "prepare", ["host_unavailable", "seal_request_invalid", "busy"].includes(failure.message) ? failure.message : "protected_open_failed");
     } finally {
       state.opening = false;
     }
   }
-  function routeIssue(root, state, expected, phase) {
+  function routeIssue(root, state, expected, phase, publicSignature = state.publicSignature) {
     if (!root.isConnected || !root.matches(ROOT)) return "draft_detached";
     if (!prefs?.enabled || !state.encrypt || !state.route || state.route.sign !== state.sign) return "protection_changed";
+    if (publicSignature && phase !== "claim" && PGP.encryptedSignatureMode(prefs.emailSignatures) !== "public") {
+      return "public_signature_not_allowed";
+    }
     if (state.sent && phase !== "send") return "draft_sent";
     if (state.readyToSend && phase !== "send") return "handoff_complete";
     const {bodies, buttons} = composeParts(root);
@@ -242,7 +268,10 @@
     }
     if (state.route.draft.length && JSON.stringify(actual.draft) !== JSON.stringify(state.route.draft)) return "draft_changed";
     if (actual.draft.length > 1) return "draft_changed";
-    const checked = encryptionCheck(root, body, expected, {requireVisible: phase === "send"});
+    const beforeClaim = ["prepare", "claim"].includes(phase);
+    if (!beforeClaim && state.route.original) return "draft_not_claimed";
+    const original = beforeClaim ? state.route.original : undefined;
+    const checked = encryptionCheck(root, body, expected, {original, publicSignature, requireVisible: phase === "send"});
     if (checked.issue) return checked.issue;
     if (checked.recipientHeaders !== state.route.recipientHeaders) return "recipients_changed";
     if (phase === "send" && button.matches(":disabled, [aria-disabled=true]")) return "send_disabled";
@@ -255,14 +284,61 @@
     status(state, PGP.encryptionDiagnostic(prefs?.language ?? "auto", phase, issue));
     return {ok: false, phase, error: issue};
   }
-  const editorPhases = {validate_editor: "validate", sealed: "insert", editor_ready: "verify", editor_failure: "validate"};
+  function claimDraft(root, state) {
+    if (state.route?.original) {
+      const issue = routeIssue(root, state, "", "claim");
+      if (issue) return handoffFailure(state, "claim", issue);
+      // The editor already holds the text. Never send that text back to Gmail.
+      try {
+        insertPlainLines(state.body, "");
+        state.route.original = undefined;
+        state.toggle.disabled = true;
+        state.encryptToggle.disabled = true;
+      } catch {
+        return handoffFailure(state, "claim", "draft_clear_failed");
+      }
+    }
+    const issue = routeIssue(root, state, "", "validate");
+    return issue ? handoffFailure(state, "claim", issue) : {ok: true};
+  }
+  const editorPhases = {claim_editor: "claim", editor_canceled: "claim", validate_editor: "validate",
+    sealed: "insert", editor_ready: "verify", editor_failure: "validate"};
   api.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== api.runtime.id || sender.tab || !Object.hasOwn(editorPhases, message?.op) ||
+    if (!PGP.contextAvailable() || sender.id !== api.runtime.id || sender.tab || !Object.hasOwn(editorPhases, message?.op) ||
         typeof message.ticket !== "string" || !message.ticket) return false;
     const phase = editorPhases[message.op];
     for (const root of tracked) {
       const state = states.get(root);
       if (state.ticket !== message.ticket) continue;
+      if (message.op === "claim_editor") {
+        respond(claimDraft(root, state));
+        return false;
+      }
+      if (message.op === "editor_canceled") {
+        if (state.readyToSend) {
+          respond({ok: true});
+          return false;
+        }
+        if (state.sealed) {
+          const issue = routeIssue(root, state, state.sealed, "claim");
+          if (issue) {
+            respond(handoffFailure(state, "claim", issue));
+            return false;
+          }
+          try {
+            insertPlainLines(state.body, "");
+          } catch {
+            respond(handoffFailure(state, "claim", "draft_clear_failed"));
+            return false;
+          }
+        }
+        invalidate(state);
+        state.toggle.disabled = false;
+        state.encryptToggle.disabled = false;
+        status(state, t("Protected editor closed. Open a new protected editor to start again.", "Geschützter Editor geschlossen. Öffne für einen neuen Versuch den geschützten Editor erneut."));
+        respond({ok: true});
+        return false;
+      }
       if (message.op === "editor_failure") {
         respond(handoffFailure(state, message.phase, message.error));
         return false;
@@ -278,7 +354,9 @@
       }
       if (message.op === "sealed") {
         const armor = typeof message.text === "string" && message.text.length <= 120_000 ? message.text.replace(/\n$/, "") : "";
-        respond(armourPattern.test(armor) ? stageArmor(root, state, armor) : handoffFailure(state, phase, "invalid_armor"));
+        const signature = message.publicSignature ?? "";
+        respond(armourPattern.test(armor) && PGP.validPublicSignature(signature)
+          ? stageArmor(root, state, armor, signature) : handoffFailure(state, phase, "invalid_armor"));
         return false;
       }
       if (!state.sealed) {
@@ -376,12 +454,13 @@
     const state = {...pair, ui, toggle, encryptToggle, language: prefs.language, status: hint, statusRow, details, sign: toggle.checked, encrypt: encryptToggle.checked,
       ticket: "", route: null, sealed: "", busy: false,
       sent: previous?.sent ?? false, replaying: false, opening: false,
+      publicSignature: "",
       signature: previous?.signature ?? {account: account(), attempted: false}};
     ui.append(labelNode, encryptLabel);
     states.set(root, state);
     tracked.add(root);
     toggle.addEventListener("change", event => {
-      if (!event.isTrusted || state.busy || state.sent || state.sealed) {
+      if (!event.isTrusted || state.busy || state.sent || state.sealed || (state.ticket && !state.route?.original)) {
         toggle.checked = state.sign;
         return;
       }
@@ -397,7 +476,7 @@
       }
     });
     encryptToggle.addEventListener("change", event => {
-      if (!event.isTrusted || state.busy || state.sent || state.sealed) {
+      if (!event.isTrusted || state.busy || state.sent || state.sealed || (state.ticket && !state.route?.original)) {
         encryptToggle.checked = state.encrypt;
         return;
       }
@@ -479,6 +558,10 @@
     body.replaceChildren(fragment);
     body.dispatchEvent(new InputEvent("input", {bubbles: true, inputType: "insertReplacementText"}));
   }
+  function draftIds(root) {
+    return [...new Set([...root.querySelectorAll('input[name="draft" i], input[name="draftid" i], input[name="draft_id" i]')]
+      .filter(node => node.closest(ROOT) === root).map(node => node.value).filter(Boolean))].sort();
+  }
   function encryptionSnapshot(root, body) {
     const local = selector => [...root.querySelectorAll(selector)].filter(node =>
       !body.contains(node) && !own(node) && node.closest(ROOT) === root &&
@@ -494,7 +577,7 @@
       owner,
       account: JSON.stringify([location.pathname, owner]),
       sender: JSON.stringify([...new Set(senders.filter(Boolean))].sort()),
-      draft: [...new Set(local('input[name="draft" i], input[name="draftid" i]').map(node => node.value).filter(Boolean))].sort(),
+      draft: draftIds(root),
       keys: JSON.stringify([prefs.ownKey, signKey, !owner && Object.keys(prefs.accounts).length > 0]),
     };
   }
@@ -579,21 +662,22 @@
     if (state.replayFailure) throw state.replayFailure;
     status(state, t("Send was handed to Gmail. Check Gmail's confirmation.", "Versand an Gmail übergeben. Gmail-Bestätigung prüfen."));
   }
-  function stageArmor(root, state, armor) {
+  function stageArmor(root, state, armor, signature) {
     const {body} = state;
     const original = [...body.childNodes];
     let verified = false;
     state.inserting = true;
     try {
       try {
-        insertPlainLines(body, armor);
+        insertPlainLines(body, signature ? armor + "\n\n" + signature : armor);
       } catch {
         return handoffFailure(state, "insert", "armor_insertion_failed");
       }
-      const issue = routeIssue(root, state, armor, "verify");
+      const issue = routeIssue(root, state, armor, "verify", signature);
       if (issue) return handoffFailure(state, "verify", issue);
       verified = true;
       state.sealed = armor;
+      state.publicSignature = signature;
       state.toggle.disabled = true;
       state.encryptToggle.disabled = true;
       status(state, t("Ciphertext inserted. Confirming the transfer from the protected editor…",
@@ -829,6 +913,16 @@
     if (!isSend(target) && !alternative) return;
     if (root && !states.get(root) && prefs?.enabled) synchronize(root);
     const state = root && states.get(root);
+    if (!PGP.contextAvailable() && (enabled(state) || defaultProtection() || !prefs ||
+        (!root && [...tracked].some(editor => editor.isConnected && enabled(states.get(editor)))))) {
+      block(event);
+      if (state?.replaying) {
+        state.replayFailure = new Error("extension_reloaded");
+        state.sent = false;
+      }
+      handoffFailure(state, "send", "extension_reloaded");
+      return;
+    }
     if (state?.replaying && target === state.button) {
       state.replaying = false;
       try {
@@ -894,6 +988,10 @@
       (!root && [...tracked].some(editor => editor.isConnected && enabled(states.get(editor)))) || !prefs;
     if (!blocked) return;
     block(event);
+    if (!PGP.contextAvailable()) {
+      handoffFailure(state, "send", "extension_reloaded");
+      return;
+    }
     status(state, t("Use the Gmail Send button for protected mail.", "Für geschützte E-Mails die Gmail-Schaltfläche Senden verwenden."));
   };
   window.addEventListener("keydown", guardShortcut, true);

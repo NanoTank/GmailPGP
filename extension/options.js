@@ -16,7 +16,10 @@
     signatureDelete: ["Save with an empty personal signature to remove the account entry.", "Speichere mit leerer persönlicher Signatur, um den Kontoeintrag zu entfernen."],
     signatureNormal: ["Insert in emails without PGP", "In E-Mails ohne PGP einfügen"],
     signatureSigned: ["Insert in PGP-signed emails", "In PGP-signierten E-Mails einfügen"],
-    signatureEncrypted: ["Insert in PGP-encrypted emails, including signed and encrypted emails", "In PGP-verschlüsselten E-Mails einfügen, auch wenn sie zusätzlich signiert werden"],
+    signatureEncrypted: ["Personal signature for encrypted mail", "Persönliche Signatur bei verschlüsselten E-Mails"],
+    signaturePublic: ["Append in clear text (unsigned)", "Signatur unverschlüsselt und unsigniert anhängen"],
+    signaturePrivate: ["Encrypt the signature with the message", "Signatur mitverschlüsseln"],
+    signatureNone: ["Do not insert a personal signature", "Keine persönliche Signatur einfügen"],
     signatureReplies: ["Also insert in replies and forwards", "Auch in Antworten und Weiterleitungen einfügen"],
     signatureSave: ["Save email signatures", "E-Mail-Signaturen speichern"],
     diagnosis: ["Connection and diagnostics", "Verbindung und Diagnose"],
@@ -70,7 +73,7 @@
     return option;
   }
   let signatures = prefs.emailSignatures ?? PGP.defaults.emailSignatures;
-  const signatureModes = ["normal", "signed", "encrypted", "replies"];
+  const signatureModes = ["normal", "signed", "replies"];
   const signatureAccount = $("signatureAccount");
   function listSignatureAccounts(selection = "") {
     signatureAccount.replaceChildren();
@@ -91,6 +94,7 @@
   });
   $("signatureDefault").value = signatures.fallback;
   for (const mode of signatureModes) $("signature-" + mode).checked = signatures[mode];
+  $("signature-encrypted").value = PGP.encryptedSignatureMode(signatures);
   listSignatureAccounts();
   $("language").addEventListener("change", () => listSignatureAccounts(signatureAccount.value));
   $("emailSignatures").addEventListener("submit", async event => {
@@ -104,7 +108,7 @@
     const byAccount = {...signatures.byAccount};
     if (address && signatureText.value.trim()) byAccount[address] = signatureText.value;
     else if (address) delete byAccount[address];
-    const updated = {byAccount, fallback: $("signatureDefault").value,
+    const updated = {byAccount, fallback: $("signatureDefault").value, encryptedMode: $("signature-encrypted").value,
       ...Object.fromEntries(signatureModes.map(mode => [mode, $("signature-" + mode).checked]))};
     button.disabled = true;
     try {

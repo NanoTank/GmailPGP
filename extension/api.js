@@ -1,7 +1,7 @@
 /* Shared isolated-world compatibility layer. */
 globalThis.PGP = (() => {
   const api = globalThis.browser ?? globalThis.chrome;
-  const call = (object, method, ...args) => globalThis.browser
+  const call = async (object, method, ...args) => globalThis.browser
     ? object[method](...args)
     : new Promise((resolve, reject) => object[method](...args, value => {
       if (api.runtime.lastError) reject(new Error("browser_error"));
@@ -10,21 +10,43 @@ globalThis.PGP = (() => {
   const defaults = Object.freeze({enabled: false, sign: true, encrypt: false, ownKey: "", verify: true, compact: true, autoPlain: false, remember: false,
     lastSign: true, lastEncrypt: false, language: "auto", signer: "", accounts: {},
     emailSignatures: {byAccount: {}, fallback: "", normal: false, signed: false, encrypted: false, replies: false}});
-  function emailSignature(prefs, account, mode, reply) {
+  function signatureValue(prefs, account, reply) {
     const config = prefs.emailSignatures;
-    if (!account || !config || config[mode] !== true || (reply && config.replies !== true)) return "";
+    if (!account || !config || (reply && config.replies !== true)) return "";
     const value = Object.hasOwn(config.byAccount ?? {}, account) ? config.byAccount[account] : config.fallback;
     return typeof value === "string" && value.trim() ? value.replace(/\r\n?/g, "\n") : "";
   }
-  const settings = () => call(api.storage.local, "get", defaults);
-  const request = message => call(api.runtime, "sendMessage", message);
+  const emailSignature = (prefs, account, mode, reply) =>
+    prefs.emailSignatures?.[mode] === true ? signatureValue(prefs, account, reply) : "";
+  const encryptedSignatureMode = config => ["public", "encrypted", "none"].includes(config?.encryptedMode)
+    ? config.encryptedMode : config?.encrypted === true ? "encrypted" : "none";
+  const validPublicSignature = value => typeof value === "string" && value.length <= 16000 &&
+    !/[\r\0]/.test(value) && !/(?:^|\n)-----\s*(?:BEGIN|END) PGP /i.test(value);
+  const settings = async () => call(api.storage.local, "get", defaults);
+  const request = async message => call(api.runtime, "sendMessage", message);
   const fp = value => typeof value === "string" && /^(?:[A-F0-9]{40}|[A-F0-9]{64})$/.test(value);
-  const isGerman = language => language === "de" ||
-    (language === "auto" && api.i18n.getUILanguage().toLowerCase().startsWith("de"));
+  function contextAvailable() {
+    try { return !!api.runtime.id; } catch { return false; }
+  }
+  function isGerman(language) {
+    if (language !== "auto") return language === "de";
+    try {
+      return api.i18n.getUILanguage().toLowerCase().startsWith("de");
+    } catch {
+      return (globalThis.navigator?.language ?? "").toLowerCase().startsWith("de");
+    }
+  }
   const text = (language, en, de) => isGerman(language) ? de : en;
   const errorLabels = {
     session_expired: ["Protected session expired. Reopen it from Gmail.", "Geschützte Sitzung abgelaufen. Erneut aus Gmail öffnen."],
     host_unavailable: ["Could not connect to the Native Messaging Host. Check installation.", "Verbindung zum Native Messaging Host fehlgeschlagen. Prüfe die Installation."],
+    draft_format: ["Review this draft in Gmail plain-text mode before moving it.", "Prüfe diesen Entwurf im Gmail-Klartextmodus, bevor du ihn übernimmst."],
+    draft_clear_failed: ["GmailPGP could not clear the original draft. Your text remains in the protected editor.", "GmailPGP konnte den ursprünglichen Entwurf nicht leeren. Dein Text bleibt im geschützten Editor."],
+    draft_not_claimed: ["Move the original draft into the protected editor before encrypting.", "Übernimm den ursprünglichen Entwurf vor der Verschlüsselung in den geschützten Editor."],
+    body_changed: ["The original Gmail draft changed before it could be moved.", "Der ursprüngliche Gmail-Entwurf wurde vor der Übernahme geändert."],
+    public_signature_not_allowed: ["Public signatures are no longer enabled for encryption.", "Öffentliche Signaturen sind für verschlüsselte E-Mails nicht mehr aktiviert."],
+    public_signature_changed: ["The text outside the ciphertext differs from the approved public signature.", "Der Text außerhalb des Chiffrats weicht von der freigegebenen öffentlichen Signatur ab."],
+    extension_reloaded: ["GmailPGP was updated or unloaded. Reload Gmail before sending.", "GmailPGP wurde aktualisiert oder entladen. Lade Gmail vor dem Versand neu."],
     armor_insertion_failed: ["The ciphertext could not be written into the original draft.", "Das Chiffrat konnte nicht in den ursprünglichen Entwurf geschrieben werden."],
     ciphertext_changed: ["The Gmail body differs from the expected ciphertext.", "Der Gmail-Nachrichtentext weicht vom erwarteten Chiffrat ab."],
     ciphertext_format: ["Gmail added formatting to the ciphertext.", "Gmail hat das Chiffrat formatiert."],
@@ -84,6 +106,7 @@ globalThis.PGP = (() => {
   function encryptionDiagnostic(language, phase, code) {
     const phases = {
       prepare: ["Open protected editor", "Geschützten Editor öffnen"],
+      claim: ["Move Gmail draft", "Gmail-Entwurf übernehmen"],
       validate: ["Validate Gmail draft before encryption", "Gmail-Entwurf vor der Verschlüsselung prüfen"],
       crypto: ["Local GnuPG encryption", "Lokale Verschlüsselung mit GnuPG"],
       insert: ["Transfer ciphertext", "Chiffrat übernehmen"],
@@ -120,5 +143,5 @@ globalThis.PGP = (() => {
       [t("Local GnuPG trust", "Lokales GnuPG-Vertrauen"), t(...(trust[signature.trust] ?? trust.unknown))],
     ].filter(([, value]) => value).map(([label, value]) => label + " · " + value).join("\n");
   }
-  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults, emailSignature, encryptionDiagnostic};
+  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults, emailSignature, signatureValue, encryptedSignatureMode, validPublicSignature, contextAvailable, encryptionDiagnostic};
 })();

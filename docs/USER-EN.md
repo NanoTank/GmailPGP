@@ -10,23 +10,15 @@ Inline-PGP signs the body, including text signatures and quotes present in the e
 
 ## Encrypt or decrypt
 
-Create a blank Gmail draft with visible, confirmed recipients and no attachments. If Gmail automatically inserted a signature, remove it. Select **Encrypt** or click **Send** if encryption is already selected. Write confidential text in the protected extension tab and independently check each full recipient fingerprint. Confirm the draft has no attachments, then encrypt. GmailPGP verifies the inserted ciphertext and draft, returns to the original Gmail tab and closes the protected editor. Click **Send** in Gmail to deliver. GmailPGP checks the draft again immediately before handing it to Gmail.
+Select **Encrypt** in the original Gmail draft. Confirm the warning if the draft contains a message. Google may have saved text already entered in Gmail in clear text. GmailPGP copies the message to the protected editor before clearing the Gmail body. It requires visible, confirmed recipients and a draft without attachments. Review the text and check each recipient’s complete key fingerprint independently. Click **Encrypt and transfer**. GmailPGP checks the inserted result, returns to Gmail and closes the protected editor. Deliver the message using Gmail’s **Send** button.
 
-You can edit the subject after encryption. Gmail still sees the subject in clear text, and Inline-PGP leaves it unsigned.
-
-If the transfer fails, the protected editor retains your text while the tab remains open. Text previously entered in Gmail may already have been saved by Google.
+If transfer fails, retry from the protected editor while it still holds your text. **Discard and close** discards the editor copy after confirmation. The extension never copies that text back into Gmail. You can edit the subject after encryption. Gmail still sees the subject in clear text, and Inline-PGP leaves it unsigned.
 
 ## Email signatures
 
 Save a multiline signature for each Gmail account and optionally a shared default under **Email signatures**. Signatures support Unicode, blank lines and URLs and are stored locally in the browser. Enable each message type explicitly. For replies and forwards, also enable the corresponding option. Turn off Gmail's automatic signature to avoid duplicates.
 
-For normal and signed drafts, you can edit or remove the inserted signature before sending. Gmail may save those drafts, including the signature. For encrypted drafts, the signature appears in the protected editor and is included in encryption and in any PGP signature. When switching an otherwise blank draft to encryption, GmailPGP offers to move its own untouched signature after confirmation. Clear any other text manually. GmailPGP can track per-draft edits and removals while the compose session is open.
-
-To, CC and BCC use the same manual selection. The encrypted body hides all OpenPGP recipient key IDs. Gmail still handles addressing and metadata. Specify an optional own encryption fingerprint to receive a copy you can decrypt.
-
-For incoming ciphertext, use **Decrypt** beside the message and **Decrypt locally** in the extension tab. The viewer shows plaintext only after a successful integrity check. Automatic Clearsign verification reports the covered text and distinguishes signature validity, address matching and local key trust.
-
-Keep your keys in your regular GnuPG keyring. GmailPGP can export a public key by fingerprint. Import public keys with your usual GnuPG tool.
+For normal and signed drafts, you can edit or remove the inserted signature before sending. Gmail may save those drafts, including the signature. For encrypted mail, choose **Append in clear text**, **Encrypt the signature with the message**, or **Do not insert a personal signature**. A previously enabled encrypted signature stays encrypted unless you change the setting. When public mode is active, review the private and public fields. An edited or ambiguous signature remains in the private field until you explicitly move selected text to the public field and confirm. A public signature is readable by Gmail and recipients and falls outside both encryption and the PGP signature.
 
 ## Uninstall
 

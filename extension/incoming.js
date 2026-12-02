@@ -48,16 +48,20 @@
   }
   function encrypted(value) {
     const lines = value.replace(/\r\n/g, "\n").split("\n");
-    const result = [];
+    const blocks = [];
     let start = -1;
+    let previousEnd = 0;
+    let outside = false;
     for (const [index, line] of lines.entries()) {
       if (line === ENCRYPTED) start = index;
       else if (line === END_ENCRYPTED && start >= 0) {
-        result.push(lines.slice(start, index + 1).join("\n"));
+        outside ||= lines.slice(previousEnd, start).some(text => text.trim());
+        blocks.push(lines.slice(start, index + 1).join("\n"));
+        previousEnd = index + 1;
         start = -1;
       }
     }
-    return result;
+    return {blocks, outside: outside || lines.slice(previousEnd).some(text => text.trim())};
   }
   function showEncrypted(panel, armor) {
     const button = el("button", t("Decrypt", "Entschlüsseln"));
@@ -168,8 +172,11 @@
     tracked.add(body);
     body.insertAdjacentElement("afterend", panel);
     const oversized = value.length > 500_000;
-    const cipherBlocks = oversized ? [] : encrypted(value);
+    const {blocks: cipherBlocks, outside: outsideCipher} = oversized ? {blocks: [], outside: false} : encrypted(value);
     for (const armor of cipherBlocks.slice(0, 8)) showEncrypted(panel, armor);
+    if (cipherBlocks.length && outsideCipher) panel.append(el("p", t(
+      "Text outside the encrypted blocks is unencrypted and has no protection from those blocks’ signatures.",
+      "Text außerhalb der PGP-Blöcke ist unverschlüsselt und durch die Signaturen in diesen Blöcken nicht geschützt.")));
     if (cipherBlocks.length > 8) panel.append(el("p", t("Additional encrypted blocks were skipped.", "Weitere verschlüsselte Blöcke wurden übersprungen.")));
     if (!prefs.verify) {
       if (!panel.childElementCount) panel.hidden = true;

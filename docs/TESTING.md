@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 0.1.5 regression coverage
+
+The browser fixtures exercise consent, transactional draft claim, signature recognition across node replacement, saved drafts with edited or removed signatures, attachment and recipient guards, suffix tampering, and an invalidated browser extension context. The Chromium Native Messaging integration covers all three signature modes, cancellation and retry, and independent verification of the signed and encrypted result. The public signature stays outside the verified block. The test only uses disposable local keys and an intercepted Gmail page.
+
 ## 0.1.4 regression coverage
 
 The Chromium and Firefox fixtures change or replace the subject field while signing and before ciphertext transfer, remove the field during transfer verification, and edit the subject again before manual send. They also check that recipient and body changes still block delivery.

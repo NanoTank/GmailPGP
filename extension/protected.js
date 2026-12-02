@@ -19,21 +19,71 @@
   const session = ready.data;
   const choices = [];
   let completed = false;
+  let claimed = false;
+  let working = false;
   if (editor) {
     set("privacy", t("Only the encrypted body goes to Gmail. Subject, addressing and other metadata remain visible. Gmail attachments are unencrypted and blocked when detected.",
       "Nur der verschlüsselte Nachrichtentext geht an Gmail. Betreff, Adressen und weitere Metadaten bleiben sichtbar. Gmail-Anhänge sind unverschlüsselt und werden blockiert, wenn sie erkannt werden."));
-    if (session.signature) {
-      $("body").value = "\n\n" + session.signature;
-      $("body").setSelectionRange(0, 0);
-    }
+    const body = $("body");
+    const publicText = $("public-signature");
+    body.value = session.initialText ?? "";
+    publicText.value = session.publicSignature ?? "";
+    body.setSelectionRange(0, 0);
     set("label", t("Private plain text", "Vertraulicher Klartext"));
     set("confirm-label", t("I checked each full fingerprint independently and confirmed that the Gmail draft has no attachments.",
       "Ich habe jeden vollständigen Fingerabdruck unabhängig geprüft und bestätigt, dass der Gmail-Entwurf keine Anhänge hat."));
-    set("submit", t("Encrypt for this draft", "Für diesen Entwurf verschlüsseln"));
+    set("submit", t("Encrypt and transfer", "Verschlüsseln und übernehmen"));
+    set("claim", t("Retry draft transfer", "Entwurfsübernahme wiederholen"));
+    set("cancel", t("Discard and close", "Verwerfen und schließen"));
+    if (session.publicAllowed) {
+      $("public-controls").hidden = false;
+      set("public-hint", t("Gmail and recipients can read the public signature. OpenPGP neither encrypts nor signs it. Review which text belongs in each field.",
+        "Gmail und Empfänger können die öffentliche Signatur lesen. Sie ist weder verschlüsselt noch signiert. Prüfe, welcher Text in welches Feld gehört."));
+      set("public-label", t("Public signature", "Öffentliche Signatur"));
+      set("make-public", t("Move selected text to the public signature", "Markierten Text in die öffentliche Signatur verschieben"));
+      set("make-private", t("Move the public signature back to the private text", "Öffentliche Signatur in den vertraulichen Text zurückverschieben"));
+      $("make-public").addEventListener("click", event => {
+        if (!event.isTrusted || working || completed) return;
+        const {selectionStart, selectionEnd} = body;
+        const selected = body.value.slice(selectionStart, selectionEnd);
+        const replacement = publicText.value ? publicText.value + "\n" + selected : selected;
+        if (!selected.trim() || !PGP.validPublicSignature(replacement)) return;
+        if (!window.confirm(t("Publish the selected text outside the PGP block?", "Den markierten Text außerhalb des PGP-Blocks veröffentlichen?"))) return;
+        publicText.value = replacement;
+        body.setRangeText("", selectionStart, selectionEnd, "start");
+      });
+      $("make-private").addEventListener("click", event => {
+        if (!event.isTrusted || working || completed || !publicText.value) return;
+        body.value += (body.value ? "\n\n" : "") + publicText.value;
+        publicText.value = "";
+      });
+    }
+    const claim = async () => {
+      $("claim").disabled = true;
+      const response = await request({op: "claim_editor"}).catch(() => null);
+      claimed = !!response?.ok;
+      $("claim").hidden = claimed;
+      $("claim").disabled = false;
+      if (!claimed) set("status", PGP.encryptionDiagnostic(language, response?.phase ?? "claim",
+        response?.error ?? "extension_connection_failed"));
+      else set("status", "");
+    };
+    $("claim").addEventListener("click", event => {
+      if (event.isTrusted) void claim().then(() => { $("submit").disabled = !claimed || choices.length === 0; });
+    });
+    $("cancel").addEventListener("click", async event => {
+      if (!event.isTrusted || working || !window.confirm(t(
+        "Discard the text in this protected editor and close it? It will not be restored to Gmail.",
+        "Den Text in diesem geschützten Editor verwerfen und den Tab schließen? Der Text wird nicht in Gmail wiederhergestellt."))) return;
+      const response = await request({op: "cancel_editor"}).catch(() => null);
+      if (!response?.ok) set("status", PGP.encryptionDiagnostic(language, "close", response?.error ?? "editor_close_failed"));
+    });
+    // Show and populate the editor before authorizing removal from Gmail.
+    form.hidden = false;
     if (session.ownKey) set("ownKey", t("Additional key for your copy", "Zusätzlicher Schlüssel für deine Kopie") + " · " + session.ownKey);
     const response = await request({op: "list_public_keys"}).catch(() => null);
     if (!response?.ok) {
-      set("status", error(language, response?.error ?? "host_unavailable"));
+      set("status", PGP.encryptionDiagnostic(language, "crypto", response?.error ?? "host_unavailable"));
       return;
     }
     const candidates = response.keys.flatMap(key => [key, ...key.subkeys]
@@ -59,6 +109,8 @@
       $("recipients").append(label);
       choices.push(select);
     }
+    await claim();
+    $("submit").disabled = !claimed;
     for (const control of choices) control.addEventListener("change", () => { $("confirmed").checked = false; });
   } else {
     set("submit", verify ? t("Verify locally", "Lokal prüfen") : t("Decrypt locally", "Lokal entschlüsseln"));
@@ -68,6 +120,7 @@
     event.preventDefault();
     if (!event.isTrusted || $("submit").disabled || (editor && !completed && !$("confirmed").checked)) return;
     $("submit").disabled = true;
+    working = true;
     if (editor) {
       $("body").readOnly = true;
       $("confirmed").disabled = true;
@@ -76,7 +129,8 @@
     set("status", t("Working locally. Check Pinentry if prompted.", "Lokale Verarbeitung läuft. Bei einer Abfrage Pinentry beachten."));
     try {
       const response = await request(completed ? {op: "close_editor"} : editor
-        ? {op: "seal", tab: session.tab, fingerprints: choices.map(select => select.value), text: $("body").value}
+        ? {op: "seal", tab: session.tab, fingerprints: choices.map(select => select.value), text: $("body").value,
+          publicSignature: $("public-signature").value}
         : {op: verify ? "verify" : "decrypt", text: session.text});
       if (!response?.ok) {
         if (response?.error === "editor_close_failed") {
@@ -128,7 +182,8 @@
       set("status", editor ? PGP.encryptionDiagnostic(language, "validate", "extension_connection_failed") :
         error(language, "host_unavailable"));
     } finally {
-      $("submit").disabled = false;
+      working = false;
+      $("submit").disabled = editor && !claimed;
       if (editor && !completed) {
         $("body").readOnly = false;
         $("confirmed").disabled = false;
@@ -137,7 +192,10 @@
     }
   });
   const clean = () => {
-    if (editor) $("body").value = "";
+    if (editor) {
+      $("body").value = "";
+      $("public-signature").value = "";
+    }
     else $("body").textContent = "";
     form.hidden = true;
   };

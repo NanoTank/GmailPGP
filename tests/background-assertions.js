@@ -25,17 +25,23 @@ globalThis.fixtureOutcome = "pending";
 
   const editor = {id, tab: {id: 55}, url: browser.runtime.getURL("editor.html#" + abc)};
   check((await call({op: "open_editor", ticket: abc, recipients: ["peer@example.invalid"],
-    signatureMode: "encrypted", account: "test@example.invalid", reply: false})).ok, "open extension editor");
+    initialText: "Grüße 🙂\n\nhttps://example.invalid", account: "test@example.invalid", reply: false})).ok, "open extension editor");
   const session = await call({op: "initialize"}, editor);
   check(session.ok && session.data.tab === 11 && !Object.hasOwn(session.data, "text"), "no Gmail text in editor initialization");
-  check(session.data.signature === "Grüße 🙂\n\nhttps://example.invalid", "account-specific protected signature");
+  check(session.data.initialText === "Grüße 🙂\n\nhttps://example.invalid", "account-specific protected signature");
   check(PGP.emailSignature(await PGP.settings(), "other@example.invalid", "normal", false) === "Default", "fallback");
   check(!PGP.emailSignature(await PGP.settings(), "other@example.invalid", "signed", true), "reply opt-in");
   check(!PGP.emailSignature(PGP.defaults, "test@example.invalid", "normal", false), "opt-in defaults");
   check(!(await call({op: "initialize"}, editor)).ok, "one-shot initialization");
   check(!(await call({op: "seal", tab: 21, text: "cleartext", fingerprints: [fingerprint]}, editor)).ok,
     "reject invalid compose route");
-  const seal = () => call({op: "seal", tab: 11, text: "cleartext\n\n" + session.data.signature, fingerprints: [fingerprint]}, editor);
+  check((await call({op: "seal", tab: 11, text: "cleartext", fingerprints: [fingerprint]}, editor)).error === "draft_not_claimed", "claim before sealing");
+  check((await call({op: "claim_editor"}, editor)).ok, "claim after editor received the draft");
+  check(!(await call({op: "seal", tab: 11, text: "cleartext", publicSignature: "private signature", fingerprints: [fingerprint]}, editor)).ok,
+    "legacy private signature cannot be published");
+  check(PGP.encryptedSignatureMode({encrypted: true}) === "encrypted" && PGP.encryptedSignatureMode({encrypted: false}) === "none",
+    "existing choices never migrate to public");
+  const seal = () => call({op: "seal", tab: 11, text: "cleartext\n\n" + session.data.initialText, fingerprints: [fingerprint]}, editor);
   fixture.broken = true;
   const cryptoFailure = await seal();
   check(cryptoFailure.phase === "crypto" && cryptoFailure.error === "host_unavailable" &&
@@ -55,7 +61,7 @@ globalThis.fixtureOutcome = "pending";
     "verify insertion, activate Gmail, confirm route again and close editor in order");
   check(fixture.delivery.every(({message}) => message.op === "sealed" ? message.text === armor : !Object.hasOwn(message, "text")),
     "Gmail receives only ciphertext");
-  check(fixture.native.at(-1).op === "sign_and_encrypt" && fixture.native.at(-1).text.endsWith(session.data.signature),
+  check(fixture.native.at(-1).op === "sign_and_encrypt" && fixture.native.at(-1).text.endsWith(session.data.initialText),
     "sign and encrypt the full private body including the signature");
   fixture.closeFails = false;
   check((await call({op: "close_editor"}, editor)).ok, "retry closing after confirmed delivery");

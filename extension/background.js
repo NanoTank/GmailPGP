@@ -117,7 +117,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       return fail("crypto", "invalid_armor");
     }
     // Send only completed armor to the original Gmail document.
-    const delivered = await draftStep(request.tab, ticket, "sealed", "insert", {text: result.text});
+    const delivered = await draftStep(request.tab, ticket, "sealed", "insert", {text: result.text, publicSignature: request.publicSignature ?? ""});
     if (!delivered.ok) return delivered;
     let tab;
     try {
@@ -166,7 +166,10 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
         sessions.delete(ticket);
         // Keep only authorization metadata in session storage. Never store message bodies there.
         const binding = {owner, mode, expires: Date.now() + 30 * 60_000};
-        if (editor) binding.tab = session.data.tab;
+        if (editor) {
+          binding.tab = session.data.tab;
+          binding.publicAllowed = session.data.publicAllowed;
+        }
         else {
           binding.operation = session.data.verify ? "verify" : "decrypt";
           binding.digest = await digest(session.data.text);
@@ -178,6 +181,11 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       if (!binding || binding.owner !== owner || binding.mode !== mode || binding.expires < Date.now()) {
         return {ok: false, error: "session_expired"};
       }
+      if (editor && request.op === "cancel_editor" && !sealing.has(ticket)) {
+        const canceled = await draftStep(binding.tab, ticket, "editor_canceled", "claim");
+        if (!canceled.ok && !["draft_ticket_missing", "draft_unreachable"].includes(canceled.error)) return canceled;
+        return closeEditor(owner);
+      }
       if (editor && !prefs.enabled) return sealFailure(binding.tab, ticket, "validate", "protection_changed");
       if (viewer && request.op === binding.operation && bounded(request.text) && binding.digest === await digest(request.text)) {
         return native({op: request.op, text: request.text});
@@ -185,9 +193,18 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       if (editor && request.op === "list_public_keys") return native({op: "list_public_keys"});
       if (!editor) return {ok: false};
       if (request.op === "close_editor" && binding.completed) return closeEditor(owner);
+      if (request.op === "claim_editor" && !binding.completed && !sealing.has(ticket)) {
+        const result = await draftStep(binding.tab, ticket, "claim_editor", "claim");
+        if (result.ok) await sessionCall("set", {[key]: {...binding, claimed: true}});
+        return result;
+      }
       if (binding.completed) return {ok: false, phase: "validate", error: "handoff_complete"};
       if (sealing.has(ticket)) return {ok: false, phase: "validate", error: "seal_in_progress"};
+      if (!binding.claimed) return sealFailure(binding.tab, ticket, "validate", "draft_not_claimed");
+      const signature = request.publicSignature ?? "";
       if (request.op !== "seal" || request.tab !== binding.tab || !bounded(request.text) ||
+          !PGP.validPublicSignature(signature) || (signature && (!binding.publicAllowed ||
+            PGP.encryptedSignatureMode(prefs.emailSignatures) !== "public")) ||
           !Array.isArray(request.fingerprints) || request.fingerprints.length < 1 || request.fingerprints.length > 31 ||
           !request.fingerprints.every(fp)) {
         return sealFailure(binding.tab, ticket, "validate", "seal_request_invalid");
@@ -216,11 +233,16 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       return open("viewer", request.ticket, {text: request.text, language: prefs.language});
     }
     if (request.op === "open_editor" && validRecipients(request.recipients)) {
-      const mode = request.signatureMode;
-      const signature = address(request.account) && ["normal", "signed", "encrypted"].includes(mode) ?
-        PGP.emailSignature(prefs, request.account, mode, request.reply !== false) : "";
+      const initialText = request.initialText ?? "";
+      const publicSignature = request.publicSignature ?? "";
+      const publicAllowed = request.publicAllowed === true && PGP.encryptedSignatureMode(prefs.emailSignatures) === "public";
+      const configured = address(request.account) ? PGP.signatureValue(prefs, request.account, request.reply !== false) : "";
+      if ((initialText !== "" && !bounded(initialText)) || !PGP.validPublicSignature(publicSignature) ||
+          (publicSignature && (!publicAllowed || publicSignature !== configured))) {
+        return {ok: false, error: "seal_request_invalid"};
+      }
       return open("editor", request.ticket, {tab: sender.tab.id, recipients: request.recipients,
-        language: prefs.language, ownKey: prefs.ownKey, signature});
+        language: prefs.language, ownKey: prefs.ownKey, initialText, publicSignature, publicAllowed});
     }
     if (!bounded(request.text)) return {ok: false, error: "timeout_or_limit"};
     if (request.op === "verify") return native({op: "verify", text: request.text});
@@ -236,8 +258,13 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     try {
       const entries = Object.entries(await sessionCall("get", null));
       const closed = entries.filter(([key, binding]) => key.startsWith("protected:") &&
-        (binding.owner === tab || binding.tab === tab)).map(([key]) => key);
-      if (closed.length) await sessionCall("remove", closed);
+        (binding.owner === tab || binding.tab === tab));
+      for (const [key, binding] of closed) {
+        if (binding.mode === "editor" && binding.owner === tab && !binding.completed && !sealing.has(key.slice(10))) {
+          await draftMessage(binding.tab, {op: "editor_canceled", ticket: key.slice(10)}).catch(() => {});
+        }
+      }
+      if (closed.length) await sessionCall("remove", closed.map(([key]) => key));
     } catch { /* Expiration also removes stale bindings. */ }
   });
   api.action.onClicked.addListener(() => {

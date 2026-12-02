@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {once} from "node:events";
 import {spawnSync} from "node:child_process";
 import {mkdtemp, mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -69,14 +70,14 @@ try {
   const signature = "Grüße 🙂\n\nhttps://example.invalid/";
   const settings = page.locator("#emailSignatures");
   const saveSignature = settings.getByRole("button", {name: "Save email signatures"});
-  assert.equal(await settings.locator("#signature-encrypted").isChecked(), false);
+  assert.equal(await settings.locator("#signature-encrypted").inputValue(), "none");
   await settings.locator("#signatureAddress").fill("fallback-test@example.invalid");
   await settings.locator("#signatureText").fill("Another account");
   await saveSignature.click();
   await settings.getByText("Email signatures saved.").waitFor();
   await settings.locator("#signatureAddress").fill("protected@example.invalid");
   await settings.locator("#signatureText").fill(signature);
-  await settings.locator("#signature-encrypted").check();
+  await settings.locator("#signature-encrypted").selectOption("encrypted");
   await settings.locator("#signature-signed").check();
   await saveSignature.click();
   await page.waitForFunction(() => document.getElementById("signatureAccount").value === "protected@example.invalid");
@@ -131,15 +132,17 @@ try {
   const openProtected = async (action = () => gmailSend.click()) => {
     const [editor] = await Promise.all([context.waitForEvent("page"), action()]);
     await editor.getByRole("textbox", {name: "Private plain text"}).waitFor();
+    await editor.locator("#recipients select option").first().waitFor({state: "attached"});
+    await gmail.waitForFunction(() => !document.querySelector('[role=textbox]').innerText.trim());
     return editor;
   };
   await gmailBody.getByText("Grüße", {exact: false}).waitFor();
-  gmail.once("dialog", dialog => dialog.accept());
   const encryptToggle = gmail.getByRole("checkbox", {name: "Encrypt", exact: true});
   const canceled = await openProtected(() => encryptToggle.check());
-  assert.equal(await canceled.locator("#body").inputValue(), "\n\n" + signature);
+  assert.equal(await canceled.locator("#body").inputValue(), signature);
   await canceled.locator("#body").fill("Canceled private text");
-  await canceled.close();
+  canceled.once("dialog", dialog => dialog.accept());
+  await Promise.all([canceled.waitForEvent("close"), canceled.getByRole("button", {name: "Discard and close"}).click()]);
   assert.equal(await gmailBody.innerText(), "");
   assert.equal(await gmailSend.isDisabled(), true);
   await encryptToggle.uncheck();
@@ -149,7 +152,7 @@ try {
   await protectedTab.locator("#recipients select").selectOption(fingerprint);
   await protectedTab.locator("#confirmed").check();
   await gmail.evaluate(() => { window.damageArmor = true; });
-  const encrypt = protectedTab.getByRole("button", {name: "Encrypt for this draft"});
+  const encrypt = protectedTab.getByRole("button", {name: "Encrypt and transfer"});
   await encrypt.click();
   await protectedTab.getByText("[verify/ciphertext_changed]", {exact: false}).waitFor();
   await gmail.getByText("[verify/ciphertext_changed]", {exact: false}).waitFor();
@@ -174,7 +177,10 @@ try {
   await gmail.locator("a").evaluate(node => node.setAttribute("aria-label", "protected@example.invalid"));
   await gmailSend.click();
   assert.deepEqual(await gmail.evaluate(() => window.sends), [ciphertext]);
-  await worker.evaluate(async () => chrome.storage.local.set({sign: false, encrypt: true, emailSignatures: {}}));
+  await worker.evaluate(async () => {
+    const {emailSignatures} = await chrome.storage.local.get("emailSignatures");
+    await chrome.storage.local.set({sign: false, encrypt: true, emailSignatures: {...emailSignatures, encryptedMode: "none"}});
+  });
   await gmail.reload();
   const unsignedEditor = await openProtected();
   assert.equal(await unsignedEditor.locator("#body").inputValue(), "");
@@ -182,12 +188,59 @@ try {
   await unsignedEditor.locator("#recipients select").selectOption(fingerprint);
   await unsignedEditor.locator("#confirmed").check();
   await Promise.all([unsignedEditor.waitForEvent("close"),
-    unsignedEditor.getByRole("button", {name: "Encrypt for this draft"}).click()]);
+    unsignedEditor.getByRole("button", {name: "Encrypt and transfer"}).click()]);
   const unsigned = spawnSync("gpg", [...localKeyring, "--decrypt"], {cwd: project, env,
     input: await gmailBody.innerText() + "\n", encoding: "utf8"});
   assert.equal(unsigned.status, 0);
   assert.equal(unsigned.stdout, "Unsigned private test");
   assert.doesNotMatch(unsigned.stderr, /Good signature/);
+  assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  await worker.evaluate(async () => {
+    const {emailSignatures} = await chrome.storage.local.get("emailSignatures");
+    await chrome.storage.local.set({sign: true, encrypt: false,
+      emailSignatures: {...emailSignatures, normal: true, encryptedMode: "public"}});
+  });
+  await gmail.reload();
+  await gmail.getByRole("checkbox", {name: "Encrypt", exact: true}).waitFor();
+  await gmailBody.evaluate((node, signature) => {
+    node.replaceChildren(document.createTextNode("Written in Gmail first"), document.createElement("br"),
+      ...signature.split("\n").flatMap((line, i) => i ? [document.createElement("br"), document.createTextNode(line)] : [document.createTextNode(line)]));
+  }, signature);
+  gmail.once("dialog", dialog => {
+    assert.match(dialog.message(), /stored unencrypted by Google/);
+    return dialog.accept();
+  });
+  const publicEditor = await openProtected(() => encryptToggle.check());
+  assert.equal(await publicEditor.locator("#body").inputValue(), "Written in Gmail first");
+  assert.equal(await publicEditor.locator("#public-signature").inputValue(), signature);
+  await publicEditor.locator("#body").fill("Updated confidential text\nEdited public line");
+  await publicEditor.locator("#body").evaluate(node => node.setSelectionRange(node.value.indexOf("\n") + 1, node.value.length));
+  publicEditor.once("dialog", dialog => dialog.accept());
+  await publicEditor.getByRole("button", {name: "Move selected text to the public signature"}).click();
+  const expectedPublic = signature + "\nEdited public line";
+  assert.equal(await publicEditor.locator("#public-signature").inputValue(), expectedPublic);
+  assert.equal(await publicEditor.locator("#body").inputValue(), "Updated confidential text\n");
+  await publicEditor.locator("#body").fill("Updated confidential text");
+  await publicEditor.locator("#recipients select").selectOption(fingerprint);
+  await publicEditor.locator("#confirmed").check();
+  await Promise.all([publicEditor.waitForEvent("close"),
+    publicEditor.getByRole("button", {name: "Encrypt and transfer"}).click()]);
+  const outer = await gmailBody.innerText();
+  assert.ok(outer.endsWith("\n\n" + expectedPublic));
+  const privateResult = spawnSync("gpg", [...localKeyring, "--decrypt"], {cwd: project, env,
+    input: outer.slice(0, -expectedPublic.length - 2) + "\n", encoding: "utf8"});
+  assert.equal(privateResult.status, 0);
+  assert.equal(privateResult.stdout, "Updated confidential text");
+  assert.match(privateResult.stderr, /Good signature/);
+  const transfers = await gmail.evaluate(() => window.inputs);
+  assert.ok(transfers.every(value => !value.includes("Updated confidential text") && !value.includes("Written in Gmail first")));
+  assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  // Reload the extension while the verified encrypted draft is still open.
+  const workerClosed = once(worker, "close", {signal: AbortSignal.timeout(10000)});
+  await worker.evaluate(() => { chrome.runtime.reload(); }).catch(() => {});
+  await workerClosed;
+  await gmailSend.click();
+  await gmail.getByText("[send/extension_reloaded]", {exact: false}).waitFor();
   assert.deepEqual(await gmail.evaluate(() => window.sends), []);
   console.log("Chromium Native Messaging, public key import and protected handoff passed");
 } finally {

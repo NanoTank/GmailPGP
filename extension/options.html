@@ -43,7 +43,13 @@
       <p data-label="signatureDelete"></p>
       <label><input id="signature-normal" type="checkbox"> <span data-label="signatureNormal"></span></label>
       <label><input id="signature-signed" type="checkbox"> <span data-label="signatureSigned"></span></label>
-      <label><input id="signature-encrypted" type="checkbox"> <span data-label="signatureEncrypted"></span></label>
+      <label><span data-label="signatureEncrypted"></span>
+        <select id="signature-encrypted">
+          <option value="public" data-label="signaturePublic"></option>
+          <option value="encrypted" data-label="signaturePrivate"></option>
+          <option value="none" data-label="signatureNone"></option>
+        </select>
+      </label>
       <label><input id="signature-replies" type="checkbox"> <span data-label="signatureReplies"></span></label>
       <button type="submit" data-label="signatureSave"></button>
       <p id="signatureStatus" role="status"></p>

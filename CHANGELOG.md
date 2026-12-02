@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5 experimental
+
+- Move existing Gmail draft text to the protected editor after approval. Clear the original body only after the editor has received its copy.
+- Choose whether a personal signature is public, encrypted or omitted. Existing installations retain their previous choice until it is changed explicitly.
+- Validate ciphertext and public signature separately before manual send. Show that text outside encrypted blocks is visible and outside their signatures.
+- Handle invalidated extension contexts and block sending active protected drafts until Gmail is reloaded.
+
 ## 0.1.4 experimental
 
 - Allow Gmail subject edits and subject field replacement during signing, encryption, ciphertext transfer, and before manual send. The subject remains outside Inline-PGP protection.

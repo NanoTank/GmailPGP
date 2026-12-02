@@ -252,10 +252,11 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     const deliver = (op, text) => page.evaluate(({op, text}) => {
       const session = window.fixtureState.calls.findLast(message => message.op === "open_editor");
       let reply;
-      window.fixtureState.listener({op, ticket: session.ticket, text},
+      window.fixtureState.listener({op, ticket: session.ticket, text, publicSignature: op === "sealed" ? session.publicSignature : ""},
         {id: "fixture"}, value => { reply = value; });
       return {session, reply};
     }, {op, text});
+    assert.equal((await deliver("claim_editor")).reply.ok, true);
     await reply.evaluate(root => {
       const sender = root.querySelector("button[aria-label^=Send]");
       const replacement = sender.cloneNode(true);
@@ -440,9 +441,9 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await send.click();
     await switchDraft.getByText("Remove all attachments", {exact: false}).waitFor();
     await switchDraft.locator("[data-attachment-id]").evaluate(node => node.remove());
-    page.once("dialog", dialog => { assert.match(dialog.message(), /saved by Google/); return dialog.dismiss(); });
-    await send.click();
-    assert.ok((await switchBody.innerText()).endsWith(signature));
+    await switchBody.evaluate(body => {
+      body.replaceWith(body.cloneNode(true));
+    });
     await switchBody.evaluate(body => body.addEventListener("input", () => {
       const root = body.closest('[role=dialog]');
       body.replaceWith(body.cloneNode(true));
@@ -452,14 +453,16 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       previous.replaceWith(replacement);
       root.querySelector("[email]").setAttribute("data-hovercard-id", "new-contact-metadata");
     }, {once: true}));
-    page.once("dialog", dialog => dialog.accept());
     await send.click();
     await switchDraft.getByText("Write the message in the protected tab.").waitFor();
-    assert.equal(await switchBody.innerText(), "");
+    assert.ok((await switchBody.innerText()).endsWith(signature));
     const latestOpen = () => page.evaluate(() => window.fixtureState.calls.findLast(message => message.op === "open_editor"));
-    assert.equal((await latestOpen()).signatureMode, "normal");
-    assert.equal((await latestOpen()).text, undefined);
+    assert.equal((await latestOpen()).initialText, signature);
+    assert.equal((await latestOpen()).publicSignature, "");
+    assert.equal((await deliver("claim_editor")).reply.ok, true);
+    assert.equal(await switchBody.innerText(), "");
     assert.equal((await deliver("validate_editor")).reply.ok, true);
+    assert.equal((await deliver("editor_canceled")).reply.ok, true);
     await encryptToggle.uncheck();
     assert.equal(await switchBody.innerText(), "");
 
@@ -468,31 +471,94 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       window.fixtureState.prefs.encrypt = true;
       window.fixtureState.refresh({emailSignatures: {}, encrypt: {}}, "local");
     });
-    const encrypted = await draft("encrypted", '<div class="gmail_signature">Gmail signature</div>');
+    const encrypted = await draft("encrypted", "Existing text");
     const encryptedBody = encrypted.getByRole("textbox");
     const encryptedSend = encrypted.getByRole("button", {name: "Send", exact: true});
-    await encryptedSend.click();
-    await encrypted.getByText("automatic Gmail signature", {exact: false}).waitFor();
-    assert.equal(await encryptedBody.innerText(), "Gmail signature");
-    await encryptedBody.evaluate(node => { node.textContent = "Existing text"; });
-    await encryptedSend.click();
-    await encrypted.getByText("The Gmail message body must be empty", {exact: false}).waitFor();
     await encrypted.evaluate(root => {
-      root.querySelector("[role=textbox]").replaceChildren();
       const recipient = document.createElement("span");
       recipient.setAttribute("email", "peer@example.invalid");
       recipient.textContent = "Peer";
       root.prepend(recipient);
     });
+    const accept = () => page.once("dialog", dialog => {
+      assert.match(dialog.message(), /stored unencrypted by Google/);
+      return dialog.accept();
+    });
+    page.once("dialog", dialog => dialog.dismiss());
+    await encryptedSend.click();
+    assert.equal(await encryptedBody.innerText(), "Existing text");
     await page.evaluate(() => { window.fixtureState.editorError = "browser_error"; });
+    accept();
     await encryptedSend.click();
     await encrypted.getByText("Could not open the protected editor", {exact: false}).waitFor();
+    assert.equal(await encryptedBody.innerText(), "Existing text");
     await page.evaluate(() => { window.fixtureState.editorError = "host_unavailable"; });
+    accept();
     await encryptedSend.click();
     await encrypted.getByText("Could not connect to the Native Messaging Host", {exact: false}).waitFor();
     assert.equal((await latestOpen()).account, "second@example.invalid");
-    assert.equal((await latestOpen()).signatureMode, "encrypted");
-    assert.equal(await encryptedBody.innerText(), "");
+    assert.equal((await latestOpen()).initialText, "Existing text");
+    await page.evaluate(() => {
+      window.fixtureState.editorError = "";
+      window.fixtureState.prefs.emailSignatures.encryptedMode = "public";
+      window.fixtureState.refresh({emailSignatures: {}}, "local");
+    });
+    const publicDraft = await draft("publicDraft", "Existing body<div><br>Default signature</div>");
+    await publicDraft.evaluate(root => {
+      const recipient = document.createElement("span");
+      recipient.setAttribute("email", "peer@example.invalid");
+      recipient.textContent = "Peer";
+      root.prepend(recipient);
+    });
+    accept();
+    const publicSend = publicDraft.getByRole("button", {name: "Send", exact: true});
+    await publicSend.click();
+    assert.equal((await latestOpen()).initialText, "Existing body");
+    assert.equal((await latestOpen()).publicSignature, "Default signature");
+    assert.equal((await deliver("claim_editor")).reply.ok, true);
+    assert.equal((await deliver("sealed", ciphertext)).reply.ok, true);
+    assert.equal((await deliver("editor_ready")).reply.ok, true);
+    const sentCount = await page.evaluate(() => window.fixtureState.sent.length);
+    await publicDraft.getByRole("textbox").evaluate(node => node.append("Unexpected clear text"));
+    await publicSend.click();
+    await publicDraft.getByText("[send/public_signature_changed]", {exact: false}).waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), sentCount);
+    const savedDraft = async (id, value) => {
+      const root = await draft(id, value);
+      await root.evaluate(root => {
+        const recipient = document.createElement("span");
+        recipient.setAttribute("email", "peer@example.invalid");
+        recipient.textContent = "Peer";
+        const identifier = document.createElement("input");
+        identifier.type = "hidden";
+        identifier.name = "draft";
+        identifier.value = root.id;
+        root.prepend(recipient, identifier);
+      });
+      return root;
+    };
+    const edited = await savedDraft("edited", "Message<div><br>Edited personal signature</div>");
+    accept();
+    await edited.getByRole("button", {name: "Send", exact: true}).click();
+    assert.match((await latestOpen()).initialText, /Edited personal signature$/);
+    assert.equal((await latestOpen()).publicSignature, "");
+    await edited.getByRole("textbox").evaluate(node => node.append(" Concurrent draft update"));
+    assert.deepEqual((await deliver("claim_editor")).reply, {ok: false, phase: "claim", error: "body_changed"});
+    assert.match(await edited.getByRole("textbox").innerText(), /Concurrent draft update$/);
+    assert.equal((await deliver("editor_canceled")).reply.ok, true);
+    const removed = await savedDraft("removed", "");
+    await removed.getByRole("button", {name: "Send", exact: true}).click();
+    assert.equal((await latestOpen()).initialText, "");
+    assert.equal((await latestOpen()).publicSignature, "");
+    assert.equal((await deliver("claim_editor")).reply.ok, true);
+    assert.equal((await deliver("editor_canceled")).reply.ok, true);
+    await page.evaluate(() => {
+      browser.i18n.getUILanguage = () => { throw new Error("Extension context invalidated"); };
+      browser.runtime.id = undefined;
+    });
+    await publicSend.click();
+    await publicDraft.getByText("[send/extension_reloaded]", {exact: false}).waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), sentCount);
     console.log(name + " DOM fixture passed");
   } finally {
     await browser.close();
