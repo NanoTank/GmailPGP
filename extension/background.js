@@ -78,60 +78,69 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
   const gmail = sender => sender.frameId === 0 && sender.tab?.id >= 0 &&
     typeof sender.url === "string" && sender.url.startsWith("https://mail.google.com/mail/") &&
     (!sender.origin || sender.origin === "https://mail.google.com");
+  const draftMessage = (tab, message) => PGP.call(api.tabs, "sendMessage", tab, message, {frameId: 0});
+  async function sealFailure(tab, ticket, phase, error) {
+    await draftMessage(tab, {op: "editor_failure", ticket, phase, error}).catch(() => {});
+    return {ok: false, phase, error};
+  }
+  async function draftStep(tab, ticket, op, phase, payload = {}) {
+    try {
+      const result = await draftMessage(tab, {op, ticket, ...payload});
+      return result ?? {ok: false, phase, error: "draft_unreachable"};
+    } catch {
+      return {ok: false, phase, error: "draft_unreachable"};
+    }
+  }
   async function seal(request, prefs, ticket, owner) {
-    // Ask the original document whether the ticket and header snapshot are still valid.
-    const options = {frameId: 0};
-    const route = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "validate_editor", ticket}, options)
-      .catch(() => null);
-    if (!route?.ok || !validRecipients(route.recipients) ||
-        route.recipients.length !== request.fingerprints.length) return {ok: false, error: "compose_changed"};
+    const fail = (phase, issue) => sealFailure(request.tab, ticket, phase, issue);
+    const route = await draftStep(request.tab, ticket, "validate_editor", "validate");
+    if (!route.ok) return route;
+    if (!validRecipients(route.recipients)) return fail("validate", "recipient_invalid");
+    if (route.recipients.length !== request.fingerprints.length) return fail("validate", "recipient_count_mismatch");
     if (prefs.ownKey) {
-      const secret = await native({op: "list_secret_keys"});
-      if (!secret?.ok) return secret;
+      const secret = await native({op: "list_secret_keys"}).catch(() => ({ok: false, error: "host_unavailable"}));
+      if (!secret?.ok) return fail("crypto", secret?.error ?? "operation_failed");
       if (!secret.keys.some(key => [key, ...key.subkeys].some(part =>
         prefs.ownKey === part.fingerprint && usablePart(key, part, "e")))) {
-        return {ok: false, error: "unsuitable_key"};
+        return fail("crypto", "unsuitable_key");
       }
     }
     const recipients = [...new Set(request.fingerprints.concat(prefs.ownKey ? [prefs.ownKey] : []))];
-    if (!recipients.every(fp)) return {ok: false, error: "unsuitable_key"};
+    if (!recipients.every(fp)) return fail("crypto", "unsuitable_key");
     const signer = route.sign ? signerFor(prefs, route.account) : "";
-    if (route.sign && !fp(signer)) return {ok: false, error: "unsuitable_key"};
+    if (route.sign && !fp(signer)) return fail("crypto", "unsuitable_key");
     const operation = {op: route.sign ? "sign_and_encrypt" : "encrypt", text: request.text, recipients};
     if (route.sign) operation.signer = signer;
-    const result = await native(operation);
-    if (!result?.ok) return result;
+    const result = await native(operation).catch(() => ({ok: false, error: "host_unavailable"}));
+    if (!result?.ok) return fail("crypto", result?.error ?? "operation_failed");
     if (!bounded(result.text) || !/^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----\n?$/.test(result.text)) {
-      return {ok: false, error: "invalid_armor"};
+      return fail("crypto", "invalid_armor");
     }
     // Send only completed armor to the original Gmail document.
+    const delivered = await draftStep(request.tab, ticket, "sealed", "insert", {text: result.text});
+    if (!delivered.ok) return delivered;
+    let tab;
     try {
-      const delivered = await PGP.call(api.tabs, "sendMessage", request.tab,
-        {op: "sealed", ticket, text: result.text}, options);
-      if (!delivered?.ok) return {ok: false, error: delivered?.error ?? "armor_insertion_failed"};
+      tab = await PGP.call(api.tabs, "update", request.tab, {active: true});
     } catch {
-      return {ok: false, error: "armor_insertion_failed"};
+      return fail("return", "gmail_tab_activation_failed");
     }
     try {
-      const tab = await PGP.call(api.tabs, "update", request.tab, {active: true});
       await PGP.call(api.windows, "update", tab.windowId, {focused: true});
     } catch {
-      return {ok: false, error: "gmail_tab_activation_failed"};
+      return fail("return", "gmail_window_focus_failed");
     }
-    try {
-      const ready = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "editor_ready", ticket}, options);
-      if (!ready?.ok) return {ok: false, error: "compose_changed"};
-    } catch {
-      return {ok: false, error: "compose_changed"};
-    }
-    return closeEditor(owner);
+    const ready = await draftStep(request.tab, ticket, "editor_ready", "verify");
+    if (!ready.ok) return ready;
+    const closed = await closeEditor(owner);
+    return closed.ok ? closed : fail(closed.phase, closed.error);
   }
   async function closeEditor(owner) {
     try {
       await PGP.call(api.tabs, "remove", owner);
       return {ok: true};
     } catch {
-      return {ok: false, error: "editor_close_failed"};
+      return {ok: false, phase: "close", error: "editor_close_failed"};
     }
   }
   async function handle(request, sender) {
@@ -147,7 +156,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       const mode = editor ? "editor" : "viewer";
       const ticket = editor || viewer;
       const prefs = await settings();
-      if (!prefs.enabled) return {ok: false};
+      if (!prefs.enabled && (!editor || request.op === "initialize")) return {ok: false, phase: "validate", error: "protection_changed"};
       const owner = sender.tab?.id;
       if (!Number.isInteger(owner) || owner < 0) return {ok: false};
       const key = bindingKey(ticket);
@@ -169,15 +178,20 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       if (!binding || binding.owner !== owner || binding.mode !== mode || binding.expires < Date.now()) {
         return {ok: false, error: "session_expired"};
       }
+      if (editor && !prefs.enabled) return sealFailure(binding.tab, ticket, "validate", "protection_changed");
       if (viewer && request.op === binding.operation && bounded(request.text) && binding.digest === await digest(request.text)) {
         return native({op: request.op, text: request.text});
       }
       if (editor && request.op === "list_public_keys") return native({op: "list_public_keys"});
-      if (editor && request.op === "close_editor" && binding.completed) return closeEditor(owner);
-      if (!editor || binding.completed || request.op !== "seal" || !bounded(request.text) || sealing.has(ticket) ||
-          request.tab !== binding.tab || !Array.isArray(request.fingerprints) ||
-          request.fingerprints.length < 1 || request.fingerprints.length > 31 ||
-          !request.fingerprints.every(fp)) return {ok: false};
+      if (!editor) return {ok: false};
+      if (request.op === "close_editor" && binding.completed) return closeEditor(owner);
+      if (binding.completed) return {ok: false, phase: "validate", error: "handoff_complete"};
+      if (sealing.has(ticket)) return {ok: false, phase: "validate", error: "seal_in_progress"};
+      if (request.op !== "seal" || request.tab !== binding.tab || !bounded(request.text) ||
+          !Array.isArray(request.fingerprints) || request.fingerprints.length < 1 || request.fingerprints.length > 31 ||
+          !request.fingerprints.every(fp)) {
+        return sealFailure(binding.tab, ticket, "validate", "seal_request_invalid");
+      }
       sealing.add(ticket);
       try {
         const result = await seal(request, prefs, ticket, owner);

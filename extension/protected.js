@@ -83,7 +83,8 @@
           completed = true;
           set("submit", t("Close protected editor", "Geschützten Editor schließen"));
         }
-        set("status", error(language, response?.error));
+        set("status", editor ? PGP.encryptionDiagnostic(language, response?.phase, response?.error) :
+          error(language, response?.error));
         return;
       }
       form.hidden = true;
@@ -124,7 +125,8 @@
           : t("Decrypted. No signature found.", "Entschlüsselt. Keine Signatur gefunden."));
       }
     } catch {
-      set("status", error(language, "host_unavailable"));
+      set("status", editor ? PGP.encryptionDiagnostic(language, "validate", "extension_connection_failed") :
+        error(language, "host_unavailable"));
     } finally {
       $("submit").disabled = false;
       if (editor && !completed) {

@@ -36,17 +36,22 @@ globalThis.fixtureOutcome = "pending";
   check(!(await call({op: "seal", tab: 21, text: "cleartext", fingerprints: [fingerprint]}, editor)).ok,
     "reject invalid compose route");
   const seal = () => call({op: "seal", tab: 11, text: "cleartext\n\n" + session.data.signature, fingerprints: [fingerprint]}, editor);
+  fixture.broken = true;
+  const cryptoFailure = await seal();
+  check(cryptoFailure.phase === "crypto" && cryptoFailure.error === "host_unavailable" &&
+    fixture.delivery.at(-1).message.op === "editor_failure", "report local encryption failure in both tabs");
+  fixture.broken = false;
   fixture.insertionFails = true;
   check((await seal()).error === "armor_insertion_failed" && fixture.handoff.at(-1)[0] === "sealed",
     "failed insertion keeps editor open");
   fixture.insertionFails = false;
   fixture.activationFails = true;
-  check((await seal()).error === "gmail_tab_activation_failed" && fixture.handoff.at(-1)[0] === "activate",
+  check((await seal()).error === "gmail_tab_activation_failed" && fixture.handoff.slice(-2).map(action => action[0]).join(",") === "activate,editor_failure",
     "failed activation keeps editor open");
   fixture.activationFails = false;
   fixture.closeFails = true;
   check((await seal()).error === "editor_close_failed", "failed close preserves editor");
-  check(fixture.handoff.slice(-5).map(action => action[0]).join(",") === "sealed,activate,focus,editor_ready,close",
+  check(fixture.handoff.slice(-6).map(action => action[0]).join(",") === "sealed,activate,focus,editor_ready,close,editor_failure",
     "verify insertion, activate Gmail, confirm route again and close editor in order");
   check(fixture.delivery.every(({message}) => message.op === "sealed" ? message.text === armor : !Object.hasOwn(message, "text")),
     "Gmail receives only ciphertext");

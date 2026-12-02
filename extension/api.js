@@ -22,34 +22,81 @@ globalThis.PGP = (() => {
   const isGerman = language => language === "de" ||
     (language === "auto" && api.i18n.getUILanguage().toLowerCase().startsWith("de"));
   const text = (language, en, de) => isGerman(language) ? de : en;
-  const error = (language, code) => {
-    const labels = {
-      session_expired: ["Protected session expired. Reopen it from Gmail.", "Geschützte Sitzung abgelaufen. Erneut aus Gmail öffnen."],
-      host_unavailable: ["Could not connect to the Native Messaging Host. Check installation.", "Verbindung zum Native Messaging Host fehlgeschlagen. Prüfe die Installation."],
-      compose_changed: ["The original Gmail draft changed or closed. Open a protected editor from the correct draft.",
-        "Der ursprüngliche Gmail-Entwurf wurde geändert oder geschlossen. Öffne den geschützten Editor aus dem richtigen Entwurf."],
-      armor_insertion_failed: ["GmailPGP could not insert and verify the ciphertext in the original Gmail draft.",
-        "GmailPGP konnte das Chiffrat im ursprünglichen Gmail-Entwurf nicht einfügen und prüfen."],
-      gmail_tab_activation_failed: ["Could not switch to the original Gmail tab. Retry the transfer from this editor.",
-        "Wechsel zum ursprünglichen Gmail-Tab fehlgeschlagen. Wiederhole die Übernahme aus diesem Editor."],
-      editor_close_failed: ["The ciphertext is ready in Gmail. The protected tab could not be closed.",
-        "Das Chiffrat ist in Gmail bereit. Der geschützte Tab konnte nicht geschlossen werden."],
-      gpg_missing: ["GnuPG unavailable.", "GnuPG nicht verfügbar."],
-      gpg_version: ["GnuPG 2.4 or newer is required.", "GnuPG ab 2.4 ist erforderlich."],
-      timeout_or_limit: ["Operation timed out or exceeded a size limit.", "Zeit- oder Größenlimit überschritten."],
-      unsuitable_key: ["The selected key is unsuitable or unavailable.", "Der ausgewählte Schlüssel ist ungeeignet oder fehlt."],
-      already_protected: ["This draft already contains OpenPGP armor.", "Der Entwurf enthält bereits OpenPGP-Daten."],
-      missing_key: ["Public key not found.", "Öffentlicher Schlüssel fehlt."],
-      missing_secret_key: ["No usable private key, or Pinentry was cancelled.", "Kein geeigneter privater Schlüssel oder Pinentry wurde abgebrochen."],
-      integrity_failed: ["Message integrity failed. Plaintext discarded.", "Integritätsprüfung fehlgeschlagen. Klartext verworfen."],
-      decryption_failed: ["Decryption failed. Check Pinentry, message integrity and available keys.", "Entschlüsselung fehlgeschlagen. Pinentry, Nachrichtenintegrität und verfügbare Schlüssel prüfen."],
-      invalid_public_key: ["Use a complete OpenPGP public key block.", "Einen vollständigen öffentlichen OpenPGP-Schlüsselblock verwenden."],
-      import_failed: ["GnuPG could not complete the key import.", "GnuPG konnte den Schlüsselimport nicht abschließen."],
-      invalid_armor: ["Incomplete or invalid OpenPGP armor.", "Unvollständiger oder ungültiger OpenPGP-Block."],
-      operation_failed: ["GnuPG failed or Pinentry was cancelled.", "GnuPG ist fehlgeschlagen oder Pinentry wurde abgebrochen."],
-    };
-    return text(language, ...(labels[code] ?? ["GmailPGP could not complete the operation.", "GmailPGP konnte den Vorgang nicht abschließen."]));
+  const errorLabels = {
+    session_expired: ["Protected session expired. Reopen it from Gmail.", "Geschützte Sitzung abgelaufen. Erneut aus Gmail öffnen."],
+    host_unavailable: ["Could not connect to the Native Messaging Host. Check installation.", "Verbindung zum Native Messaging Host fehlgeschlagen. Prüfe die Installation."],
+    armor_insertion_failed: ["The ciphertext could not be written into the original draft.", "Das Chiffrat konnte nicht in den ursprünglichen Entwurf geschrieben werden."],
+    ciphertext_changed: ["The Gmail body differs from the expected ciphertext.", "Der Gmail-Nachrichtentext weicht vom erwarteten Chiffrat ab."],
+    ciphertext_format: ["Gmail added formatting to the ciphertext.", "Gmail hat das Chiffrat formatiert."],
+    ciphertext_missing: ["No verified ciphertext is available in this draft.", "In diesem Entwurf liegt kein geprüftes Chiffrat vor."],
+    empty_body_structure: ["The empty-looking Gmail draft contains unsupported markup.", "Der leer wirkende Gmail-Entwurf enthält nicht unterstützte Formatierung."],
+    draft_detached: ["Gmail closed or detached the original draft.", "Gmail hat den ursprünglichen Entwurf geschlossen oder entfernt."],
+    draft_ticket_missing: ["The original draft session is no longer available.", "Die Sitzung des ursprünglichen Entwurfs ist nicht mehr verfügbar."],
+    draft_sent: ["The draft was already handed to Gmail for sending.", "Der Entwurf wurde bereits an Gmail zum Versand übergeben."],
+    body_ambiguous: ["The Gmail message body is missing or ambiguous.", "Das Gmail-Textfeld fehlt oder ist nicht eindeutig."],
+    send_ambiguous: ["The Gmail Send button is missing or ambiguous.", "Die Gmail-Schaltfläche Senden fehlt oder ist nicht eindeutig."],
+    send_disabled: ["Gmail disabled the Send button.", "Gmail hat die Schaltfläche Senden deaktiviert."],
+    account_changed: ["The Gmail account changed.", "Das Gmail-Konto hat sich geändert."],
+    draft_changed: ["The Gmail draft identifier changed.", "Die Gmail-Entwurfszuordnung hat sich geändert."],
+    subject_changed: ["The Gmail subject changed.", "Der Gmail-Betreff hat sich geändert."],
+    sender_changed: ["The Gmail From field changed.", "Das Gmail-Absenderfeld hat sich geändert."],
+    recipients_changed: ["The confirmed addresses or recipient fields changed.", "Die bestätigten Adressen oder Empfängerfelder haben sich geändert."],
+    keys_changed: ["The OpenPGP key assignment changed.", "Die OpenPGP-Schlüsselzuordnung hat sich geändert."],
+    protection_changed: ["The protection settings for this draft changed.", "Die Schutzeinstellungen für diesen Entwurf haben sich geändert."],
+    recipient_invalid: ["One or more recipient chips are invalid or the recipient limit was exceeded.", "Mindestens ein Empfängerchip ist ungültig oder das Empfängerlimit wurde überschritten."],
+    recipient_hidden: ["Show all confirmed Gmail recipients.", "Blende alle bestätigten Gmail-Empfänger ein."],
+    recipient_unrecognized: ["A recipient appears in Gmail without a confirmed address chip.", "Gmail zeigt einen Empfänger ohne bestätigten Adresschip."],
+    protected_open_failed: ["Could not open the protected editor. Try opening it again.", "Der geschützte Editor konnte nicht geöffnet werden. Versuche es erneut."],
+    recipient_count_mismatch: ["The confirmed key count differs from the recipient count.", "Die Zahl der bestätigten Schlüssel weicht von der Empfängerzahl ab."],
+    draft_unreachable: ["The original Gmail tab could not be reached.", "Der ursprüngliche Gmail-Tab war nicht erreichbar."],
+    handoff_pending: ["Complete the transfer in the protected editor before sending.", "Schließe die Übernahme im geschützten Editor ab, bevor du sendest."],
+    handoff_complete: ["The editor already transferred and verified this ciphertext.", "Der Editor hat dieses Chiffrat bereits übernommen und geprüft."],
+    seal_request_invalid: ["The body or key selection is missing or exceeds the supported limits.", "Der Nachrichtentext oder die Schlüsselauswahl fehlt oder überschreitet die erlaubten Grenzen."],
+    seal_in_progress: ["Encryption for this session is already running.", "Die Verschlüsselung für diese Sitzung läuft bereits."],
+    busy: ["The local operation limit has been reached. Try again.", "Das Limit für lokale Vorgänge ist erreicht. Versuche es erneut."],
+    attachment: ["Remove all attachments before opening the protected editor.", "Entferne alle Anhänge, bevor du den geschützten Editor öffnest."],
+    gmail_signature: ["The draft may contain an automatic Gmail signature. Remove it and use a blank draft.", "Der Entwurf enthält möglicherweise eine automatische Gmail-Signatur. Entferne sie und verwende einen leeren Entwurf."],
+    body_not_empty: ["The Gmail message body must be empty. Remove the text before opening the protected editor.", "Der Gmail-Nachrichtentext muss leer sein. Entferne den Text, bevor du den geschützten Editor öffnest."],
+    unconfirmed: ["Confirm the typed recipient in Gmail before opening the protected editor.", "Bestätige den eingegebenen Empfänger in Gmail, bevor du den geschützten Editor öffnest."],
+    no_recipient: ["Enter and confirm at least one recipient in Gmail.", "Trage mindestens einen Empfänger in Gmail ein und bestätige ihn."],
+    recipient_fields: ["Show the Gmail recipient fields and check that all recipients are clearly identified.", "Blende die Gmail-Empfängerfelder ein und prüfe, ob alle Empfänger eindeutig erkennbar sind."],
+    extension_connection_failed: ["The protected editor could not reach the browser extension.", "Der geschützte Editor konnte die Browser-Erweiterung nicht erreichen."],
+    gmail_window_focus_failed: ["The original Gmail window could not be focused.", "Das ursprüngliche Gmail-Fenster konnte nicht in den Vordergrund geholt werden."],
+    gmail_tab_activation_failed: ["Could not switch to the original Gmail tab. Retry the transfer from this editor.",
+      "Wechsel zum ursprünglichen Gmail-Tab fehlgeschlagen. Wiederhole die Übernahme aus diesem Editor."],
+    editor_close_failed: ["The ciphertext is ready in Gmail. The protected tab could not be closed.",
+      "Das Chiffrat ist in Gmail bereit. Der geschützte Tab konnte nicht geschlossen werden."],
+    gpg_missing: ["GnuPG unavailable.", "GnuPG nicht verfügbar."],
+    gpg_version: ["GnuPG 2.4 or newer is required.", "GnuPG ab 2.4 ist erforderlich."],
+    timeout_or_limit: ["Operation timed out or exceeded a size limit.", "Zeit- oder Größenlimit überschritten."],
+    unsuitable_key: ["The selected key is unsuitable or unavailable.", "Der ausgewählte Schlüssel ist ungeeignet oder fehlt."],
+    already_protected: ["This draft already contains OpenPGP armor.", "Der Entwurf enthält bereits OpenPGP-Daten."],
+    missing_key: ["Public key not found.", "Öffentlicher Schlüssel fehlt."],
+    missing_secret_key: ["No usable private key, or Pinentry was cancelled.", "Kein geeigneter privater Schlüssel oder Pinentry wurde abgebrochen."],
+    integrity_failed: ["Message integrity failed. Plaintext discarded.", "Integritätsprüfung fehlgeschlagen. Klartext verworfen."],
+    decryption_failed: ["Decryption failed. Check Pinentry, message integrity and available keys.", "Entschlüsselung fehlgeschlagen. Pinentry, Nachrichtenintegrität und verfügbare Schlüssel prüfen."],
+    invalid_public_key: ["Use a complete OpenPGP public key block.", "Einen vollständigen öffentlichen OpenPGP-Schlüsselblock verwenden."],
+    import_failed: ["GnuPG could not complete the key import.", "GnuPG konnte den Schlüsselimport nicht abschließen."],
+    invalid_armor: ["Incomplete or invalid OpenPGP armor.", "Unvollständiger oder ungültiger OpenPGP-Block."],
+    operation_failed: ["GnuPG failed or Pinentry was cancelled.", "GnuPG ist fehlgeschlagen oder Pinentry wurde abgebrochen."],
   };
+  const error = (language, code) => text(language, ...(Object.hasOwn(errorLabels, code) ? errorLabels[code] :
+    ["GmailPGP could not complete the operation.", "GmailPGP konnte den Vorgang nicht abschließen."]));
+  function encryptionDiagnostic(language, phase, code) {
+    const phases = {
+      prepare: ["Open protected editor", "Geschützten Editor öffnen"],
+      validate: ["Validate Gmail draft before encryption", "Gmail-Entwurf vor der Verschlüsselung prüfen"],
+      crypto: ["Local GnuPG encryption", "Lokale Verschlüsselung mit GnuPG"],
+      insert: ["Transfer ciphertext", "Chiffrat übernehmen"],
+      verify: ["Verify transferred ciphertext", "Übernommenes Chiffrat prüfen"],
+      return: ["Return to Gmail", "Zu Gmail zurückkehren"],
+      send: ["Authorize manual send", "Manuellen Versand freigeben"],
+      close: ["Close protected editor", "Geschützten Editor schließen"],
+    };
+    const knownPhase = Object.hasOwn(phases, phase) ? phase : "validate";
+    const safeCode = typeof code === "string" && Object.hasOwn(errorLabels, code) ? code : "operation_failed";
+    return text(language, ...phases[knownPhase]) + " [" + knownPhase + "/" + safeCode + "] " + error(language, safeCode);
+  }
   const uidEmail = value => {
     const match = /<([^<>\s]+@[^<>\s]+)>\s*$/.exec(value);
     return (match?.[1] ?? (/^[^<>\s]+@[^<>\s]+$/.test(value) ? value : "")).toLowerCase();
@@ -74,5 +121,5 @@ globalThis.PGP = (() => {
       [t("Local GnuPG trust", "Lokales GnuPG-Vertrauen"), t(...(trust[signature.trust] ?? trust.unknown))],
     ].filter(([, value]) => value).map(([label, value]) => label + " · " + value).join("\n");
   }
-  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults, emailSignature};
+  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults, emailSignature, encryptionDiagnostic};
 })();

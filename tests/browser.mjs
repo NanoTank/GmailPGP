@@ -249,6 +249,24 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
         {id: "fixture"}, value => { reply = value; });
       return {session, reply};
     }, {op, text});
+    await reply.evaluate(root => {
+      const sender = root.querySelector("button[aria-label^=Send]");
+      const replacement = sender.cloneNode(true);
+      replacement.disabled = true;
+      sender.replaceWith(replacement);
+      const body = root.querySelector('[role=textbox]');
+      body.replaceWith(body.cloneNode(true));
+      const chip = root.querySelector("[email]");
+      chip.setAttribute("data-hovercard-id", "contact-metadata");
+      chip.hidden = true;
+    });
+    assert.equal((await deliver("validate_editor")).reply.ok, true);
+    await reply.evaluate(root => {
+      root.querySelector("[name=subjectbox]").value = "Changed subject";
+    });
+    assert.deepEqual((await deliver("validate_editor")).reply, {ok: false, phase: "validate", error: "subject_changed"});
+    await reply.getByText("[validate/subject_changed]", {exact: false}).waitFor();
+    await reply.locator('[name=subjectbox]').evaluate(node => { node.value = node.defaultValue; });
     const route = await deliver("sealed", ciphertext);
     assert.deepEqual(route.session.recipients, ["fixture@example.invalid"]);
     assert.equal(route.session.text, undefined);
@@ -256,11 +274,22 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     const replyBody = reply.getByRole("textbox", {name: "Message Body", exact: true});
     const replySend = reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true});
     assert.equal(await replyBody.innerText(), ciphertext);
-    await replySend.click();
-    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
+    await replyBody.evaluate(node => node.append("changed during tab switch"));
+    assert.deepEqual((await deliver("editor_ready")).reply, {ok: false, phase: "verify", error: "ciphertext_changed"});
+    await reply.getByText("[verify/ciphertext_changed]", {exact: false}).waitFor();
+    await replyBody.evaluate(node => {
+      node.lastChild.remove();
+      node.replaceWith(node.cloneNode(true));
+    });
     assert.equal((await deliver("editor_ready")).reply.ok, true);
+    await replySend.evaluate(node => { node.disabled = false; });
+    await replySend.click();
+    await reply.getByText("[send/recipient_hidden]", {exact: false}).waitFor();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
+    await reply.locator("[email]").evaluate(node => { node.hidden = false; });
     await reply.locator("[email]").evaluate(node => node.setAttribute("email", "changed@example.invalid"));
     await replySend.click();
+    await reply.getByText("[send/recipients_changed]", {exact: false}).waitFor();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
     await reply.locator("[email]").evaluate(node => node.setAttribute("email", "fixture@example.invalid"));
     await replyBody.evaluate(node => node.append("changed"));
@@ -396,6 +425,15 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     page.once("dialog", dialog => { assert.match(dialog.message(), /saved by Google/); return dialog.dismiss(); });
     await send.click();
     assert.ok((await switchBody.innerText()).endsWith(signature));
+    await switchBody.evaluate(body => body.addEventListener("input", () => {
+      const root = body.closest('[role=dialog]');
+      body.replaceWith(body.cloneNode(true));
+      const previous = root.querySelector("button");
+      const replacement = previous.cloneNode(true);
+      replacement.disabled = true;
+      previous.replaceWith(replacement);
+      root.querySelector("[email]").setAttribute("data-hovercard-id", "new-contact-metadata");
+    }, {once: true}));
     page.once("dialog", dialog => dialog.accept());
     await send.click();
     await switchDraft.getByText("Write the message in the protected tab.").waitFor();
@@ -403,6 +441,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     const latestOpen = () => page.evaluate(() => window.fixtureState.calls.findLast(message => message.op === "open_editor"));
     assert.equal((await latestOpen()).signatureMode, "normal");
     assert.equal((await latestOpen()).text, undefined);
+    assert.equal((await deliver("validate_editor")).reply.ok, true);
     await encryptToggle.uncheck();
     assert.equal(await switchBody.innerText(), "");
 

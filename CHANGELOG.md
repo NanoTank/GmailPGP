@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 experimental
+
+- Keep protected encryption bound to the original Gmail compose root across control replacement and collapsed recipient headers.
+- Allow encryption preparation when Gmail disables Send for an empty draft. Require an enabled Send button for manual delivery.
+- Report phase-specific diagnostic codes in the protected editor and original draft when available. Diagnostics exclude message and header values.
+- The extension continues to use Native Messaging Host 0.1.1.
+
 ## 0.1.2 experimental
 
 - Added local, opt-in email signatures for Gmail accounts and a shared default.

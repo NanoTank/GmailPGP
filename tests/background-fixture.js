@@ -56,7 +56,7 @@ const browser = {
       fixture.delivery.push({tab, message});
       if (tab !== 11) return {ok: false};
       if (message.op === "validate_editor") return {ok: true, recipients: ["peer@example.invalid"], sign: true, account: "test@example.invalid"};
-      if (message.op === "sealed" && fixture.insertionFails) return {ok: false, error: "armor_insertion_failed"};
+      if (message.op === "sealed" && fixture.insertionFails) return {ok: false, phase: "insert", error: "armor_insertion_failed"};
       return {ok: true};
     },
   },

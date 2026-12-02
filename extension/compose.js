@@ -26,7 +26,7 @@
   const defaultEncrypt = () => prefs?.remember ? prefs.lastEncrypt : prefs?.encrypt;
   const defaultSign = () => prefs?.remember ? prefs.lastSign : prefs?.sign;
   const defaultProtection = () => !!prefs?.enabled && (defaultEncrypt() || defaultSign());
-  const enabled = state => state?.busy || state?.sent || state?.sealed || (!!prefs?.enabled && (state?.sign || state?.encrypt));
+  const enabled = state => state?.busy || state?.sent || state?.route || state?.sealed || (!!prefs?.enabled && (state?.sign || state?.encrypt));
   function status(state, message, reports = []) {
     if (!state) return;
     state.message = message;
@@ -42,11 +42,15 @@
     if (value) element.textContent = value;
     return element;
   };
-  function compose(root) {
+  function composeParts(root) {
     const local = selector => [...root.querySelectorAll(selector)].filter(element => element.closest(ROOT) === root);
     const buttons = local(CONTROL).filter(element => !own(element) && isSend(element));
     const bodies = local(BODY).filter(element => !own(element) && !element.closest(TOOLBAR) &&
       !element.closest('input, [name="subjectbox"]'));
+    return {buttons, bodies};
+  }
+  function compose(root) {
+    const {buttons, bodies} = composeParts(root);
     return buttons.length === 1 && bodies.length === 1 ? {button: buttons[0], body: bodies[0]} : null;
   }
   function account() {
@@ -109,32 +113,43 @@
     return remainder.every(node => node.nodeType === Node.TEXT_NODE ? !node.data.trim() :
       node.nodeType === Node.ELEMENT_NODE && ["<br>", "<div><br></div>"].includes(node.outerHTML)) ? entry : null;
   }
-  const encryptionIssues = {
-    attachment: ["Remove all attachments before opening the protected editor.", "Entferne alle Anhänge, bevor du den geschützten Editor öffnest."],
-    gmail_signature: ["The draft may contain an automatic Gmail signature. Remove it and use a blank draft.", "Der Entwurf enthält möglicherweise eine automatische Gmail-Signatur. Entferne sie und verwende einen leeren Entwurf."],
-    body_not_empty: ["The Gmail message body must be empty. Remove the text before opening the protected editor.", "Der Gmail-Nachrichtentext muss leer sein. Entferne den Text, bevor du den geschützten Editor öffnest."],
-    unconfirmed: ["Confirm the typed recipient in Gmail before opening the protected editor.", "Bestätige den eingegebenen Empfänger in Gmail, bevor du den geschützten Editor öffnest."],
-    no_recipient: ["Enter and confirm at least one recipient in Gmail.", "Trage mindestens einen Empfänger in Gmail ein und bestätige ihn."],
-    recipient_fields: ["Show the Gmail recipient fields and check that all recipients are clearly identified.", "Blende die Gmail-Empfängerfelder ein und prüfe, ob alle Empfänger eindeutig erkennbar sind."],
-  };
   const visible = node => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
-  function encryptionCheck(root, body, expected = "", ignored = null) {
+  const address = value => /^[^<>\s@,]+@[^<>\s@,]+$/.test(value ?? "") && value.length <= 254;
+  const fromSelector = '[name="from" i], [aria-label="From" i], [aria-label="Von" i]';
+  const recipientGroup = element => {
+    const group = element.closest('[name="to" i], [name="cc" i], [name="bcc" i], [aria-label="To" i], [aria-label="Cc" i], [aria-label="Bcc" i], [aria-label="An" i]');
+    const value = (group?.getAttribute("name") ?? group?.getAttribute("aria-label") ?? "").toLowerCase();
+    return value === "an" ? "to" : value;
+  };
+  function encryptionCheck(root, body, expected = "", {ignored = false, requireVisible = true} = {}) {
     if (hasAttachment(root)) return {issue: "attachment"};
     if (!expected && body.querySelector(gmailSignature)) return {issue: "gmail_signature"};
     const content = normalized(body.innerText);
-    if (expected ? content !== expected : !ignored && (content.trim() || !plain(body))) return {issue: "body_not_empty"};
-    const chips = [...root.querySelectorAll("[email]")].filter(element =>
-      !body.contains(element) && !element.closest('[name="from"], [role="menu"], [role="listbox"]') &&
-      element.closest(ROOT) === root);
-    const recipients = chips.map(element => element.getAttribute("email")?.trim().toLowerCase());
-    const address = value => /^[^<>\s@,]+@[^<>\s@,]+$/.test(value ?? "");
-    const fields = [...root.querySelectorAll('input:not([type="hidden"]):not([name="subjectbox"]), textarea:not([name="subjectbox"])')]
+    if (expected && content !== expected) return {issue: "ciphertext_changed"};
+    if (expected && !plain(body)) return {issue: "ciphertext_format"};
+    if (!expected && !ignored && (content.trim() || body.textContent.trim())) return {issue: "body_not_empty"};
+    if (!expected && !ignored && !plain(body)) return {issue: "empty_body_structure"};
+    const localHeader = element => !body.contains(element) && !own(element) && element.closest(ROOT) === root &&
+      !element.closest(fromSelector + ', [role="menu"], [role="listbox"]');
+    const chips = [...root.querySelectorAll("[email]")].filter(localHeader);
+    const entries = chips.map(element => [recipientGroup(element), element.getAttribute("email")?.trim().toLowerCase()]);
+    const unrecognized = [...root.querySelectorAll("[data-hovercard-id]")].filter(localHeader).some(element => {
+      const group = recipientGroup(element);
+      const email = element.getAttribute("data-hovercard-id").trim().toLowerCase();
+      return group && !element.closest("[email]") && address(email) &&
+        !entries.some(([field, value]) => field === group && value === email);
+    });
+    if (unrecognized) return {issue: "recipient_unrecognized"};
+    const fields = [...root.querySelectorAll('input:not([type="hidden"]):not([name="subjectbox" i]):not([name="subject" i]), textarea:not([name="subjectbox" i]):not([name="subject" i])')]
       .filter(field => !own(field) && !body.contains(field));
-    if (fields.some(field => field.value.trim())) return {issue: "unconfirmed"};
-    if (recipients.length > 31 || !recipients.every(address) || chips.some(chip => !visible(chip)) ||
-        (!chips.length && !fields.some(field => field.closest(ROOT) === root && visible(field)))) return {issue: "recipient_fields"};
-    if (!recipients.length) return {issue: "no_recipient"};
-    return {recipients: [...new Set(recipients)]};
+    if (fields.some(field => field.value.trim() && !field.closest(fromSelector))) return {issue: "unconfirmed"};
+    if (entries.length > 31 || !entries.every(([, email]) => address(email))) return {issue: "recipient_invalid"};
+    // Collapsing headers may hide the original chips, but cannot substitute an address
+    // inferred from a display label. The route still compares the complete chip set.
+    if (requireVisible && chips.some(chip => !visible(chip))) return {issue: "recipient_hidden"};
+    if (!entries.length) return {issue: fields.some(field => localHeader(field) && visible(field)) ? "no_recipient" : "recipient_fields"};
+    return {recipients: [...new Set(entries.map(([, email]) => email))].sort(),
+      recipientHeaders: JSON.stringify(entries.map(entry => JSON.stringify(entry)).sort())};
   }
   function invalidate(state) {
     state.ticket = "";
@@ -144,16 +159,33 @@
   }
   function showEncryptionIssue(state, issue) {
     const warning = ["body_not_empty", "gmail_signature"].includes(issue) ? " " + previousPlaintext() : "";
-    status(state, t(...encryptionIssues[issue]) + warning);
+    status(state, PGP.encryptionDiagnostic(prefs?.language ?? "auto", "prepare", issue) + warning);
+  }
+  function expireTicket(reference, ticket) {
+    setTimeout(() => {
+      const root = reference.deref();
+      if (!root) return;
+      const state = states.get(root);
+      if (state?.ticket !== ticket) return;
+      state.ticket = "";
+      if (!root.isConnected) tracked.delete(root);
+    }, 31 * 60_000);
   }
   async function openEditor(root, state) {
     if (state.opening || state.sealed) return;
-    const entry = transferable(root, state);
-    let {recipients, issue} = encryptionCheck(root, state.body, "", entry);
-    if (issue) {
-      showEncryptionIssue(state, issue);
+    const pair = compose(root);
+    if (!pair) {
+      showEncryptionIssue(state, composeParts(root).bodies.length === 1 ? "send_ambiguous" : "body_ambiguous");
       return;
     }
+    Object.assign(state, pair);
+    const entry = transferable(root, state);
+    const initial = encryptionCheck(root, state.body, "", {ignored: !!entry});
+    if (initial.issue) {
+      showEncryptionIssue(state, initial.issue);
+      return;
+    }
+    const route = {...encryptionSnapshot(root, state.body), ...initial, sign: state.sign};
     if (entry) {
       const confirmed = window.confirm(t(
         "Move the GmailPGP signature from this draft into the protected editor?",
@@ -163,16 +195,19 @@
       entry.node.remove();
       state.signature.transfer = entry.mode;
       state.body.dispatchEvent(new Event("input", {bubbles: true}));
-      ({recipients, issue} = encryptionCheck(root, state.body));
-      if (issue) {
-        showEncryptionIssue(state, issue);
-        return;
-      }
     }
     const ticket = crypto.randomUUID();
+    state.route = route;
+    const issue = routeIssue(root, state, "", "prepare");
+    if (issue) {
+      invalidate(state);
+      showEncryptionIssue(state, issue);
+      return;
+    }
     state.opening = true;
     state.ticket = ticket;
-    state.route = {headers: encryptionSnapshot(root, state.body), recipients, account: account(), sign: state.sign};
+    expireTicket(new WeakRef(root), ticket);
+    const {recipients} = route;
     state.sealed = "";
     status(state, t("Opening the protected editor…", "Geschützter Editor wird geöffnet…"));
     try {
@@ -185,48 +220,76 @@
     } catch (failure) {
       if (state.ticket !== ticket) return;
       invalidate(state);
-      status(state, failure.message === "host_unavailable" ? error(prefs?.language ?? "auto", failure.message) :
-        t("Could not open the protected editor. Try opening it again.", "Der geschützte Editor konnte nicht geöffnet werden. Versuche es erneut."));
+      handoffFailure(state, "prepare", failure.message === "host_unavailable" ? "host_unavailable" : "protected_open_failed");
     } finally {
       state.opening = false;
     }
   }
-  function routeValid(root, state, expected = "") {
-    if (!prefs?.enabled || !state.encrypt || !state.route || !state.body.isConnected || (state.sent && !expected) ||
-        !state.button.isConnected || !isSend(state.button) || state.route.sign !== state.sign ||
-        encryptionSnapshot(root, state.body) !== state.route.headers) return false;
-    const pair = compose(root);
-    if (pair?.body !== state.body || pair.button !== state.button || !state.body.isContentEditable ||
-        !root.isConnected || state.button.matches(":disabled, [aria-disabled=true]")) return false;
-    const {recipients: actual} = encryptionCheck(root, state.body, expected);
-    return actual && JSON.stringify(actual) === JSON.stringify(state.route.recipients);
+  function routeIssue(root, state, expected, phase) {
+    if (!root.isConnected || !root.matches(ROOT)) return "draft_detached";
+    if (!prefs?.enabled || !state.encrypt || !state.route || state.route.sign !== state.sign) return "protection_changed";
+    if (state.sent && phase !== "send") return "draft_sent";
+    if (state.readyToSend && phase !== "send") return "handoff_complete";
+    const {bodies, buttons} = composeParts(root);
+    if (bodies.length !== 1 || !bodies[0].isContentEditable) return "body_ambiguous";
+    if (buttons.length !== 1) return "send_ambiguous";
+    const [body] = bodies;
+    const [button] = buttons;
+    const actual = encryptionSnapshot(root, body);
+    for (const field of ["account", "subject", "sender", "keys"]) {
+      if (actual[field] !== state.route[field]) return field + "_changed";
+    }
+    if (state.route.draft.length && JSON.stringify(actual.draft) !== JSON.stringify(state.route.draft)) return "draft_changed";
+    if (actual.draft.length > 1) return "draft_changed";
+    const checked = encryptionCheck(root, body, expected, {requireVisible: phase === "send"});
+    if (checked.issue) return checked.issue;
+    if (checked.recipientHeaders !== state.route.recipientHeaders) return "recipients_changed";
+    if (phase === "send" && button.matches(":disabled, [aria-disabled=true]")) return "send_disabled";
+    // Rebind only inside the same live compose root, after checking the route and body.
+    state.route.draft = actual.draft;
+    Object.assign(state, {body, button});
+    return "";
   }
+  function handoffFailure(state, phase, issue) {
+    status(state, PGP.encryptionDiagnostic(prefs?.language ?? "auto", phase, issue));
+    return {ok: false, phase, error: issue};
+  }
+  const editorPhases = {validate_editor: "validate", sealed: "insert", editor_ready: "verify", editor_failure: "validate"};
   api.runtime.onMessage.addListener((message, sender, respond) => {
-    if (sender.id !== api.runtime.id || sender.tab || !["validate_editor", "sealed", "editor_ready"].includes(message?.op) ||
+    if (sender.id !== api.runtime.id || sender.tab || !Object.hasOwn(editorPhases, message?.op) ||
         typeof message.ticket !== "string" || !message.ticket) return false;
+    const phase = editorPhases[message.op];
     for (const root of tracked) {
       const state = states.get(root);
-      if (!root.isConnected || state.ticket !== message.ticket) continue;
-      if (!routeValid(root, state, state.sealed) || (state.sealed && !plain(state.body))) break;
+      if (state.ticket !== message.ticket) continue;
+      if (message.op === "editor_failure") {
+        respond(handoffFailure(state, message.phase, message.error));
+        return false;
+      }
+      const issue = routeIssue(root, state, state.sealed, phase);
+      if (issue) {
+        respond(handoffFailure(state, phase, issue));
+        return false;
+      }
       if (message.op === "validate_editor") {
-        respond({ok: true, account: state.route.account, sign: state.sign, recipients: state.route.recipients});
+        respond({ok: true, account: state.route.owner, sign: state.sign, recipients: state.route.recipients});
         return false;
       }
       if (message.op === "sealed") {
-        if (typeof message.text !== "string" || message.text.length > 120_000) break;
-        const armor = message.text.replace(/\n$/, "");
-        if (!armourPattern.test(armor)) break;
-        respond(stageArmor(root, state, armor) ? {ok: true} : {ok: false, error: "armor_insertion_failed"});
+        const armor = typeof message.text === "string" && message.text.length <= 120_000 ? message.text.replace(/\n$/, "") : "";
+        respond(armourPattern.test(armor) ? stageArmor(root, state, armor) : handoffFailure(state, phase, "invalid_armor"));
         return false;
       }
-      if (!state.sealed) break;
+      if (!state.sealed) {
+        respond(handoffFailure(state, phase, "ciphertext_missing"));
+        return false;
+      }
       state.readyToSend = true;
-      state.ticket = "";
       status(state, t("Encrypted draft ready. Click Send to deliver.", "Verschlüsselter Entwurf bereit. Zum Versenden auf Senden klicken."));
       respond({ok: true});
       return false;
     }
-    respond({ok: false, error: "compose_changed"});
+    respond({ok: false, phase, error: "draft_ticket_missing"});
     return false;
   });
   function sendAnchor(root, button) {
@@ -258,7 +321,16 @@
   function synchronize(root) {
     const pair = compose(root);
     const previous = states.get(root);
-    if (previous?.busy || previous?.inserting || previous?.sealed) return;
+    if (previous?.busy || previous?.inserting) return;
+    if (previous?.route) {
+      // Keep the ticket and its original snapshot across Gmail renders.
+      if (pair) {
+        const anchor = sendAnchor(root, pair.button);
+        if (anchor.nextElementSibling !== previous.ui) anchor.after(previous.ui);
+        placeStatus({...previous, ...pair});
+      } else if (!previous.statusRow.isConnected) root.append(previous.statusRow);
+      return;
+    }
     if (!pair || !prefs?.enabled) {
       if (previous && !previous.sent) {
         previous.ui.remove();
@@ -360,7 +432,7 @@
       scheduled = false;
       for (const editor of pending) if (editor.isConnected) synchronize(editor);
       pending.clear();
-      for (const editor of tracked) if (!editor.isConnected) tracked.delete(editor);
+      for (const editor of tracked) if (!editor.isConnected && !states.get(editor)?.ticket) tracked.delete(editor);
     });
   }
   function inspect(node) {
@@ -407,10 +479,25 @@
     body.dispatchEvent(new InputEvent("input", {bubbles: true, inputType: "insertReplacementText"}));
   }
   function encryptionSnapshot(root, body) {
-    const addresses = [...root.querySelectorAll("[email], [data-hovercard-id], input, textarea, [name=from]")].filter(
-      node => !body.contains(node) && !own(node)
-    ).map(node => [node.getAttribute("email"), node.getAttribute("data-hovercard-id"), node.value, node.getAttribute("name")]);
-    return JSON.stringify([location.pathname, snapshot(root, body), addresses, prefs.ownKey, prefs.signer, prefs.accounts]);
+    const local = selector => [...root.querySelectorAll(selector)].filter(node =>
+      !body.contains(node) && !own(node) && node.closest(ROOT) === root &&
+      !node.closest('[role="menu"], [role="listbox"]'));
+    const owner = account();
+    const subjects = local('input[name="subjectbox" i], input[name="subject" i], textarea[name="subjectbox" i], textarea[name="subject" i]');
+    const senders = local(fromSelector).flatMap(node => {
+      const identities = [node.getAttribute("email"), node.value, ...[...node.querySelectorAll("[email]")].map(child => child.getAttribute("email"))]
+        .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
+      return identities.length ? identities : [(node.textContent.match(EMAIL) ?? []).join(",") || node.textContent.trim()];
+    });
+    const signKey = Object.hasOwn(prefs.accounts, owner) ? prefs.accounts[owner] : prefs.signer;
+    return {
+      owner,
+      account: JSON.stringify([location.pathname, owner]),
+      subject: JSON.stringify(subjects.map(node => node.value).filter(Boolean).sort()),
+      sender: JSON.stringify([...new Set(senders.filter(Boolean))].sort()),
+      draft: [...new Set(local('input[name="draft" i], input[name="draftid" i]').map(node => node.value).filter(Boolean))].sort(),
+      keys: JSON.stringify([prefs.ownKey, signKey, !owner && Object.keys(prefs.accounts).length > 0]),
+    };
   }
   function snapshot(root, body) {
     const names = '[name="subjectbox" i], [name="subject" i], [name="from" i], [name="to" i], [name="cc" i], [name="bcc" i]';
@@ -498,23 +585,25 @@
   function stageArmor(root, state, armor) {
     const {body} = state;
     const original = [...body.childNodes];
-    let attempted = false;
     let verified = false;
     state.inserting = true;
     try {
-      if (!routeValid(root, state, state.sealed)) return false;
-      attempted = true;
-      insertPlainLines(body, armor);
-      if (!routeValid(root, state, armor) || !plain(body)) return false;
+      try {
+        insertPlainLines(body, armor);
+      } catch {
+        return handoffFailure(state, "insert", "armor_insertion_failed");
+      }
+      const issue = routeIssue(root, state, armor, "verify");
+      if (issue) return handoffFailure(state, "verify", issue);
       verified = true;
       state.sealed = armor;
       state.toggle.disabled = true;
       state.encryptToggle.disabled = true;
       status(state, t("Ciphertext inserted. Confirming the transfer from the protected editor…",
         "Chiffrat eingefügt. Die Übernahme aus dem geschützten Editor wird geprüft…"));
-      return true;
+      return {ok: true};
     } finally {
-      if (attempted && !verified && body.isConnected) {
+      if (!verified && body.isConnected && compose(root)?.body === body) {
         body.replaceChildren(...original);
         body.dispatchEvent(new Event("input", {bubbles: true}));
       }
@@ -523,17 +612,22 @@
   }
   function sendSealed(root, state) {
     if (!state.readyToSend) {
-      status(state, t("Complete the transfer in the protected editor before sending.",
-        "Schließe die Übernahme im geschützten Editor ab, bevor du sendest."));
+      handoffFailure(state, "send", "handoff_pending");
       return;
     }
-    const check = () => signingCheck(routeValid(root, state, state.sealed) && plain(state.body), "insert_mismatch");
+    const check = () => {
+      const issue = routeIssue(root, state, state.sealed, "send");
+      if (issue) throw new Error(issue);
+    };
     try {
       check();
-      dispatchSend(state, check);
-    } catch {
-      status(state, t("Gmail changed the account, draft headers or ciphertext. Send blocked.",
-        "Gmail hat das Konto, die Entwurfsheader oder das Chiffrat geändert. Versand blockiert."));
+      const button = state.button;
+      dispatchSend(state, () => {
+        check();
+        if (state.button !== button) throw new Error("send_ambiguous");
+      });
+    } catch (failure) {
+      handoffFailure(state, "send", failure.message);
     }
   }
   async function verifyBlock(armor, signer, original, source, checkDraft) {
@@ -731,8 +825,10 @@
     const target = event.target instanceof Element ? event.target.closest(CONTROL) : null;
     if (!target || own(target)) return;
     const root = target.closest(ROOT);
+    const stateBeforeClick = root && states.get(root);
+    const sendButton = stateBeforeClick?.route ? compose(root)?.button : stateBeforeClick?.button;
     const alternative = isAlternative(target) || (!!root && target.getAttribute("aria-haspopup") === "menu" &&
-      target.closest(TOOLBAR)?.contains(states.get(root)?.button));
+      target.closest(TOOLBAR)?.contains(sendButton));
     if (!isSend(target) && !alternative) return;
     if (root && !states.get(root) && prefs?.enabled) synchronize(root);
     const state = root && states.get(root);
@@ -762,12 +858,17 @@
       status(state, t("Scheduled send is unavailable for protected drafts.", "Terminversand ist für geschützte Entwürfe deaktiviert."));
       return;
     }
-    if (state && target === state.button && event.isTrusted && !state.busy && !state.sent && !state.inserting) {
+    if (state?.sealed && event.isTrusted && !state.sent && !state.inserting) {
+      if (compose(root)?.button === target) sendSealed(root, state);
+      else handoffFailure(state, "send", "send_ambiguous");
+      return;
+    }
+    if (state && (state.button === target || (state.route && compose(root)?.button === target)) &&
+        event.isTrusted && !state.busy && !state.sent && !state.inserting) {
       if (!state.encrypt) {
         insertSignature(root, state);
         void sign(root, state);
       }
-      else if (state.sealed) sendSealed(root, state);
       else void openEditor(root, state);
     }
     else if (!state && event.isTrusted) window.alert(t("GmailPGP could not identify the draft controls or recipient fields safely.", "GmailPGP konnte die Entwurfsbedienelemente oder Empfängerfelder nicht eindeutig erkennen."));
@@ -778,11 +879,11 @@
       const root = target?.closest(ROOT);
       if (!root) return;
       const state = states.get(root);
-      if ((!prefs?.enabled && !state?.sealed) ||
+      if ((!prefs?.enabled && !state?.route) ||
           (type === "beforeinput" && /^delete/.test(event.inputType) && !state?.sealed)) return;
       if (!state?.encrypt && (state || !defaultEncrypt())) return;
-      const body = state?.body ?? root.querySelector(BODY);
-      if (!body?.contains(target)) return;
+      const body = target.closest(BODY);
+      if (!body || body.closest(ROOT) !== root) return;
       block(event);
       status(state, state?.sealed ? t("Leave the ciphertext unchanged before sending.", "Lass das Chiffrat vor dem Versand unverändert.") :
       t("Write confidential text in the protected editor.", "Vertraulichen Text im geschützten Editor schreiben."));
