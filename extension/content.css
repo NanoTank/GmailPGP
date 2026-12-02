@@ -1,0 +1,73 @@
+.gmailpgp-result {
+  color-scheme: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: .45rem;
+  font: 13px system-ui, sans-serif;
+  padding: .3rem .5rem;
+}
+.gmailpgp-compose label { white-space: nowrap; }
+.gmailpgp-compose input { vertical-align: middle; }
+.gmailpgp-result { margin-block: .4rem; overflow-wrap: anywhere; }
+.gmailpgp-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The compose surface can be light even when the browser theme is dark. */
+.gmailpgp-compose {
+  display: inline-flex;
+  gap: .45rem;
+  align-items: center;
+  margin-inline-start: .4rem;
+  padding: .3rem .5rem;
+  font: 13px system-ui, sans-serif;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  background: transparent;
+  color-scheme: inherit;
+  white-space: normal;
+}
+.gmailpgp-status-row {
+  display: block;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: .3rem .6rem;
+  color: inherit;
+  font: 13px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.gmailpgp-status-row[hidden] { display: none; }
+.gmailpgp-status-row pre {
+  margin-block: .25rem;
+  max-block-size: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+/* Keep Gmail's original rendered and available for mutation checks. */
+.a3s:has(+ .gmailpgp-compacted) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  pointer-events: none !important;
+}
+.gmailpgp-result p, .gmailpgp-result pre { margin-block: .3rem; }
+.gmailpgp-result section + section { margin-block-start: .45rem; }
+.gmailpgp-verdict { font-weight: 600; }
+.gmailpgp-verdict::before { content: "GmailPGP · "; }
+.gmailpgp-unsigned {
+  border-inline-start: .2rem solid currentColor;
+  padding-inline-start: .45rem;
+}
+.gmailpgp-verified, .gmailpgp-unsigned pre { unicode-bidi: plaintext; }
+.gmailpgp-preview-source {
+  position: absolute;
+  clip-path: inset(50%);
+  white-space: pre-wrap;
+  pointer-events: none;
+}
+.gmailpgp-conversion { margin-block: .3rem; }
+.gmailpgp-conversion button + button { margin-inline-start: .4rem; }

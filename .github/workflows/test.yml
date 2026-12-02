@@ -1,0 +1,39 @@
+name: GmailPGP tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch and verify the SHA-256 revision
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse --show-object-format)" = sha256
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Native host and packaging
+        run: python3 -m unittest discover -s tests -v
+      - name: Check JavaScript syntax
+        run: for source in extension/*.js tests/*.js tests/*.mjs; do node --check "$source" || exit; done
+      - name: JavaScript regression assertions
+        run: node tests/check-js-node.mjs
+      - name: Install browser fixture dependencies
+        run: |
+          npm install --no-save playwright@1.55.1
+          npx playwright install --with-deps chromium firefox
+      - name: Chromium and Firefox fixtures
+        run: node tests/browser.mjs
+      - name: Chromium Native Messaging integration
+        run: node tests/native-browser.mjs

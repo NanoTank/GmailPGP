@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GmailPGP</title>
+  <link rel="stylesheet" href="page.css">
+  <script defer src="api.js"></script>
+  <script defer src="options.js"></script>
+</head>
+<body>
+  <h1>GmailPGP</h1>
+  <form>
+    <fieldset><legend data-label="general"></legend>
+    <label><input id="enabled" type="checkbox"> <span data-label="enabled"></span></label>
+    <label><input id="sign" type="checkbox"> <span data-label="sign"></span></label>
+    <label><input id="encrypt" type="checkbox"> <span data-label="encrypt"></span></label>
+    <label><input id="verify" type="checkbox"> <span data-label="verify"></span></label>
+    <label><input id="compact" type="checkbox"> <span data-label="compact"></span></label>
+    <label><input id="autoPlain" type="checkbox"> <span data-label="autoPlain"></span></label>
+    <label><input id="remember" type="checkbox"> <span data-label="remember"></span></label>
+    <label><span data-label="language"></span>
+      <select id="language"><option value="auto" data-label="auto"></option><option value="de">Deutsch</option><option value="en">English</option></select>
+    </label>
+    <label><span data-label="presentation"></span>
+      <select id="presentation">
+        <option value="sidebar" data-label="sidebar"></option>
+        <option value="tab" data-label="separateTab"></option>
+      </select>
+    </label>
+    </fieldset>
+    <fieldset><legend data-label="key"></legend>
+    <label><span data-label="defaultKey"></span><select id="signer"></select></label>
+    <label><span data-label="account"></span><input id="account" type="email" placeholder=""></label>
+    <label><span data-label="accountKey"></span><select id="accountSigner"></select></label>
+    <p id="mapping"></p>
+    <label><span data-label="ownKey"></span><select id="ownKey"></select></label>
+    </fieldset>
+    <p id="warning" data-label="warning"></p>
+    <button id="save" type="submit" data-label="save"></button>
+  </form>
+  <form id="emailSignatures">
+    <fieldset><legend data-label="emailSignatures"></legend>
+      <p data-label="signatureHint"></p>
+      <label><span data-label="signatureDefault"></span><textarea id="signatureDefault" rows="4" maxlength="16000" spellcheck="false"></textarea></label>
+      <label><span data-label="signatureAccount"></span><select id="signatureAccount"></select></label>
+      <label><span data-label="account"></span><input id="signatureAddress" type="email" autocomplete="off"></label>
+      <label><span data-label="signatureText"></span><textarea id="signatureText" rows="4" maxlength="16000" spellcheck="false"></textarea></label>
+      <p data-label="signatureDelete"></p>
+      <label><input id="signature-normal" type="checkbox"> <span data-label="signatureNormal"></span></label>
+      <label><input id="signature-signed" type="checkbox"> <span data-label="signatureSigned"></span></label>
+      <label><span data-label="signatureEncrypted"></span>
+        <select id="signature-encrypted">
+          <option value="public" data-label="signaturePublic"></option>
+          <option value="encrypted" data-label="signaturePrivate"></option>
+          <option value="none" data-label="signatureNone"></option>
+        </select>
+      </label>
+      <label><input id="signature-replies" type="checkbox"> <span data-label="signatureReplies"></span></label>
+      <button type="submit" data-label="signatureSave"></button>
+      <p id="signatureStatus" role="status"></p>
+    </fieldset>
+  </form>
+  <section class="options-panel" aria-labelledby="diagnosis">
+    <h2 id="diagnosis" data-label="diagnosis"></h2>
+    <p id="extensionVersion"></p>
+    <button id="connect" type="button" data-label="connect"></button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p data-label="diagnosticsHint"></p>
+  </section>
+  <details class="options-panel">
+    <summary data-label="publicImport"></summary>
+    <label><span data-label="armor"></span><textarea id="importText" rows="6" spellcheck="false" maxlength="120000"></textarea></label>
+    <label><span data-label="file"></span> <input id="importFile" type="file" accept=".asc"></label>
+    <p><button id="preview" type="button" data-label="preview"></button>
+    <button id="import" type="button" data-label="import" disabled></button></p>
+    <p id="importStatus" role="status"></p>
+    <ul id="importKeys"></ul>
+  </details>
+  <details><summary data-label="keyList"></summary><ul id="keys"></ul></details>
+  <details>
+    <summary data-label="publicExport"></summary>
+    <label><span data-label="fingerprint"></span><input id="publicFingerprint" type="text" spellcheck="false" maxlength="64"></label>
+    <button id="export" type="button" data-label="export"></button>
+    <pre id="publicKey"></pre>
+  </details>
+</body>
+</html>
