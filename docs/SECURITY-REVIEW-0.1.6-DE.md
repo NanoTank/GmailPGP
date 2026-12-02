@@ -94,4 +94,8 @@ Firefox benötigt eine zuvor geöffnete Sidebar oder verwendet einen geschützte
 
 **H2.** Installer und Native Messaging Host 0.1.2 teilen dieselbe Sicherheitsprüfung. Die Prüfung bindet den Backport an das tatsächlich verwendete Programm, Paketstatus, Quellpaket, lokale Dateiprüfsumme und den Distributionsvergleich mit `dpkg --compare-versions`. Fehler blockieren OpenPGP-Verarbeitung. Die Erweiterung prüft die Host-Version vor der Weitergabe von OpenPGP-Daten und lehnt ältere Hosts ab. Der Test akzeptiert den Resolute-Backport und lehnt ältere Paketrevisionen, fremde Paketzuordnung und geänderte ausführbare Dateien ab. [Richtlinie und Backports](GNUPG-SECURITY.md), [Native Host](../native-host/host.py), [Host-Tests](../tests/test_host.py)
 
-Die mittel und niedrig eingestuften Befunde bleiben als Korrekturvorschläge dokumentiert. Eine erneute praktische Abnahme der Sicherheitskorrekturen steht aus.
+## Freigabe für 1.0.0
+
+Der Benutzer hat 0.1.7 unter Google Chrome, Kubuntu 26.04 LTS, KDE Plasma und Wayland in echtem Gmail abgenommen. Nach einem Neuladen von Gmail blieb die Verschlüsselungspflicht erhalten. Eine ungültige Entwurfssitzung verhinderte die Übernahme. Beim Abbrechen der Aufhebung blieb das Gmail-Nachrichtenfeld gesperrt. Die Freigabe gilt für den abgenommenen Funktionsstand. Mit 1.0.0 ändern sich Versionsmetadaten und Dokumentation. Native Messaging Host 0.1.2 und der Funktionscode bleiben gleich.
+
+Die mittleren Befunde M1 bis M4 und der niedrige Befund N1 bleiben offen. Die oben beschriebenen Grenzen der DOM-Integration und der System- und Browser-Vertrauensgrenze gelten weiterhin. Die unabhängige externe Sicherheitsprüfung steht aus.

@@ -15,7 +15,7 @@ flowchart LR
   C -->|signed text or armor| G
 ```
 
-The host reads a native-endian 32-bit length followed by strict UTF-8 JSON. Frames are capped at 1,000,000 bytes. Message text and GnuPG file output are capped at 120,000 bytes. Armor expansion reduces the practical maximum for encryption. One process handles one request with arguments constrained to known operations and exact fingerprints. Status records come from a dedicated descriptor and key listings use the GnuPG colon protocol. Verification returns the covered text extracted by GnuPG. Decryption withholds the text until it sees a complete MDC-protected decryption sequence. AEAD and messages without MDC are currently rejected.
+The host reads a native-endian 32-bit length followed by strict UTF-8 JSON. Frames are capped at 1,000,000 bytes. Message text and GnuPG file output are capped at 120,000 bytes. Armor expansion reduces the practical maximum for encryption. One process handles one request with arguments constrained to known operations and exact fingerprints. Status records come from a dedicated descriptor and key listings use the GnuPG colon protocol. Verification returns the covered text extracted by GnuPG. Decryption withholds the text until GnuPG reports a complete integrity-checked MDC or AES/OCB AEAD decryption sequence.
 
 The installer registers separate manifests. Chromium-based browsers accept an exact origin in `allowed_origins` and provide an origin argument. Firefox accepts a fixed `allowed_extensions` ID and passes its manifest path plus add-on ID. These values identify browser-launched calls. Local processes can spoof arguments.
 

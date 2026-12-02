@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0
+
+- First stable release based on the functionally accepted 0.1.7 build.
+- The Chrome and Kubuntu 26.04 acceptance confirmed the recovered draft protection, rejection of an invalid draft session and continued body locking after canceling the release of encryption protection.
+- Native Messaging Host remains at 0.1.2. The extension IDs and settings format stay compatible.
+- The remaining security findings and the pending independent review are documented in the security report.
+
 ## 0.1.7 experimental
 
 - Keep an encryption requirement for protected drafts across Gmail and extension reloads through minimal local draft identifiers and status markers.

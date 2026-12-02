@@ -2,11 +2,15 @@
 
 ## Automated tests
 
-1. Install Python 3.9+, GnuPG 2.4+, GPG-Agent and Node.js. Use a user session that allows local Unix sockets.
+1. Install Python 3.9+, a [supported GnuPG package](GNUPG-SECURITY.md), GPG-Agent and Node.js. Use a user session that allows local Unix sockets.
 2. Run `python3 -m unittest discover -s tests -v`. The suite generates only temporary GnuPG keys in temporary keyrings and cleans up the isolated agent. No personal keys are read. It also checks native framing, caller arguments, parallel requests, limits, timeout behavior, installation ownership and archive reproducibility.
 3. Run `npm install --no-save playwright@1.55.1` and `npx playwright install chromium firefox`, then `node tests/browser.mjs`. Run `node tests/check-js-node.mjs` for the scripted routing and compose-text checks. These DOM fixtures exercise shared browser-side code with a fake WebExtension API. They do not test Gmail or native browser registration.
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
+
+## 1.0.0 release acceptance
+
+The user accepted the 0.1.7 release candidate on Google Chrome, Kubuntu 26.04 LTS, KDE Plasma and Wayland. Reloading Gmail retained the encryption requirement. An invalid draft session prevented ciphertext handoff. Canceling the release of encryption protection left the Gmail body locked. This is a user-reported live Gmail acceptance. The 1.0.0 release changes version metadata and documentation and uses the same functional code and Native Messaging Host 0.1.2. See the [security and acceptance report](SECURITY-REVIEW-0.1.6-DE.md) for the residual findings and limits of the review.
 
 ## 0.1.6 practical acceptance
 

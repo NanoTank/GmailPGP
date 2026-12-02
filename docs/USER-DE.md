@@ -1,6 +1,6 @@
 # GmailPGP unter Linux
 
-Die [Installation](../README.md) beschreibt die Registrierung des nativen Hosts und das Laden der Erweiterung. GmailPGP ist experimentell. Nutze für die ersten Versuche Testkonten und Testschlüssel.
+Die [deutsche Installationsanleitung](../README-DE.md) beschreibt die Registrierung des nativen Hosts und das Laden der Erweiterung. Nutze für die ersten Versuche Testkonten und Testschlüssel.
 
 ## Signieren
 

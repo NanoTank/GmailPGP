@@ -1,4 +1,4 @@
-# GnuPG security requirements for GmailPGP 0.1.7
+# GnuPG security requirements for GmailPGP 1.0.0
 
 Native Messaging Host 0.1.2 checks the GnuPG executable at installation and at runtime before passing OpenPGP data to it. It resolves the executable selected by `PATH` and uses that resolved path. The file and its parent directories must be root-owned and protected against modification by other users. On Debian and Ubuntu the standard `/usr/bin/gpg` must belong to the installed `gpg` package from source package `gnupg2`, and its bytes must match the local dpkg package metadata. For older supported GnuPG builds the host compares the distro package version with the security floor using `dpkg --compare-versions`. A package installed for a different executable does not satisfy the check.
 

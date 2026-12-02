@@ -6,7 +6,7 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.7"
+VERSION = "1.0.0"
 ICON_SIZES = (16, 32, 48, 128)
 
 
@@ -23,8 +23,7 @@ def build(browser, destination):
         "manifest_version": 3,
         "name": "GmailPGP",
         "version": VERSION,
-        "version_name": VERSION + " experimental",
-        "description": "Experimental local OpenPGP for Gmail",
+        "description": "Local OpenPGP for Gmail",
         "permissions": ["nativeMessaging", "storage"],
         "icons": icons,
         "action": {"default_title": "GmailPGP", "default_icon": icons},
@@ -34,7 +33,6 @@ def build(browser, destination):
         "options_ui": {"page": "options.html", "open_in_tab": True},
     }
     if browser == "firefox":
-        manifest.pop("version_name")
         manifest["sidebar_action"] = {
             "default_title": "GmailPGP",
             "default_panel": "panel.html",
