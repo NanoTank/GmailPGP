@@ -1,3 +1,4 @@
+import base64
 import concurrent.futures
 import importlib.util
 import json
@@ -74,6 +75,44 @@ class HostTest(unittest.TestCase):
         opened = self.call("decrypt", text=signed["text"])
         self.assertEqual(opened["text"], message)
         self.assertEqual(opened["signatures"][0]["fingerprint"], self.ed)
+
+    def test_aead_integrity(self):
+        message = b"AEAD fixture"
+        args = ("--trust-model", "always", "--force-aead", "--recipient", self.cv + "!", "--encrypt")
+        original = self.gpg("--armor", *args, data=message).stdout
+        self.assertEqual(self.call("decrypt", text=original.decode())["text"], message.decode())
+        packet = self.gpg("--dearmor", data=original).stdout
+        altered = packet[:-1] + bytes([packet[-1] ^ 1])
+        armor = self.gpg("--enarmor", data=altered).stdout.decode().replace("PGP ARMORED FILE", "PGP MESSAGE")
+        with self.assertRaises(host.Failure):
+            self.call("decrypt", text=armor)
+
+    def test_public_import_preview_and_mixed_rejection(self):
+        from unittest.mock import patch
+        public = self.call("export_public_key", fingerprint=self.ed)["text"]
+        secret = self.gpg("--armor", "--export-secret-keys", self.ed).stdout.decode()
+        public_packets = self.gpg("--dearmor", data=public.encode()).stdout
+        secret_packets = self.gpg("--dearmor", data=secret.encode()).stdout
+        mixed_payload = base64.encodebytes(public_packets + secret_packets).decode().rstrip()
+        mixed = "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + mixed_payload + "\n-----END PGP PUBLIC KEY BLOCK-----"
+        with tempfile.TemporaryDirectory() as isolated:
+            with patch.dict(os.environ, {"GNUPGHOME": isolated}):
+                try:
+                    preview = self.call("preview_public_key", text=public)["keys"]
+                    self.assertEqual(preview[0]["fingerprint"], self.ed)
+                    self.assertEqual(preview[0]["subkeys"][0]["fingerprint"], self.cv)
+                    self.assertEqual(host.keys(), [])
+                    for rejection in (secret, mixed, public + public, public.replace("-----END", "-----BROKEN")):
+                        for operation in ("preview_public_key", "import_public_key"):
+                            with self.assertRaisesRegex(host.Failure, "invalid_public_key"):
+                                self.call(operation, text=rejection)
+                    self.assertEqual(host.keys(), [])
+                    self.call("import_public_key", text=public)
+                    self.assertEqual(host.keys()[0]["fingerprint"], self.ed)
+                    self.assertEqual(host.keys(secret=True), [])
+                    self.assertNotIn(host.keys()[0]["uids"][0]["validity"], {"f", "u"})
+                finally:
+                    subprocess.run(["gpgconf", "--kill", "all"], capture_output=True)
 
     def test_key_constraints(self):
         self.assertEqual(len([k for k in host.keys() if "fixture@example.invalid" in
@@ -199,7 +238,9 @@ class ProtocolTest(unittest.TestCase):
         armor = "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----"
         good = [("BEGIN_DECRYPTION", ""), ("DECRYPTION_INFO", "2 9 0"), ("PLAINTEXT", "62"),
                 ("DECRYPTION_OKAY", ""), ("GOODMDC", ""), ("END_DECRYPTION", "")]
-        for records in ([*good, ("BADMDC", "")], [*good, ("PLAINTEXT", "62")],
+        unknown = [(code, "0 9 99" if code == "DECRYPTION_INFO" else value) for code, value in good]
+        wrong_order = [*good[:3], good[4], good[3], good[5]]
+        for records in (unknown, wrong_order, [*good, ("BADMDC", "")], [*good, ("PLAINTEXT", "62")],
                         [marker for marker in good if marker[0] != "GOODMDC"], good[1:]):
             with patch.object(host, "run", return_value=(0, "<not trusted>", records)):
                 with self.assertRaises(host.Failure) as rejected:

@@ -1,23 +1,35 @@
 (async () => {
-  const {api, call, fp, request, text, error} = PGP;
+  const {api, call, fp, request, text, error, usablePart} = PGP;
   const $ = id => document.getElementById(id);
   const prefs = await PGP.settings();
   const labels = {
+    general: ["General", "Allgemein"],
+    compact: ["Show valid signed blocks in compact form", "Gültig signierte PGP-Blöcke kompakt darstellen"],
+    autoPlain: ["Automatically convert supported rich-text drafts to plain text when signing",
+      "Unterstützte formatierte Entwürfe beim Signieren automatisch in Klartext umwandeln"],
+    diagnosis: ["Connection and diagnostics", "Verbindung und Diagnose"],
+    diagnosticsHint: ["Open Structural diagnostics in a draft when Gmail changes the inserted block. Share only the displayed categories and counts.",
+      "Wenn Gmail den eingefügten Block ändert, öffne die Strukturdiagnose im Entwurf. Teile nur die angezeigten Kategorien und Zahlen."],
+    publicImport: ["Import public keys", "Öffentliche Schlüssel importieren"],
+    armor: ["Public key armor", "Öffentlicher Schlüsselblock"],
+    file: ["Local ASC file", "Lokale ASC-Datei"],
+    preview: ["Preview fingerprints", "Fingerabdrücke ansehen"],
+    import: ["Confirm public key import", "Import öffentlicher Schlüssel bestätigen"],
     enabled: ["Enable GmailPGP", "GmailPGP aktivieren"],
     sign: ["Sign new outgoing messages by default", "Ausgehende Nachrichten standardmäßig signieren"],
     encrypt: ["Encrypt outgoing messages by default", "Ausgehende Nachrichten standardmäßig verschlüsseln"],
-    ownKey: ["Optional own encryption key fingerprint", "Optionaler Fingerabdruck des eigenen Verschlüsselungsschlüssels"],
+    ownKey: ["Own encryption key for an optional copy", "Eigener Verschlüsselungsschlüssel für eine optionale Kopie"],
     verify: ["Verify incoming signatures automatically", "Eingehende Signaturen automatisch prüfen"],
     remember: ["Remember the last protection selection", "Letzte Schutzauswahl merken"],
     language: ["Language", "Sprache"], auto: ["Automatic", "Automatisch"],
-    key: ["Signing keys", "Signaturschlüssel"],
+    key: ["Keys", "Schlüssel"],
     defaultKey: ["Default key for accounts without an assignment", "Standardschlüssel für Konten ohne Zuordnung"],
     account: ["Gmail account address", "Gmail-Kontoadresse"],
     accountKey: ["Key for this Gmail account", "Schlüssel für dieses Gmail-Konto"],
     publicExport: ["Export a public key", "Öffentlichen Schlüssel exportieren"],
     fingerprint: ["Full fingerprint", "Vollständiger Fingerabdruck"],
     export: ["Export", "Exportieren"],
-    keyList: ["Secret key metadata", "Metadaten privater Schlüssel"],
+    keyList: ["Public and private key metadata", "Metadaten öffentlicher und privater Schlüssel"],
     warning: ["Inline-PGP protects the body only. The subject, addresses, headers and attachments remain exposed. Enable signing only for the accounts and keys you intend to use.",
       "Inline-PGP schützt den Nachrichtentext. Betreff, Adressen, Header und Anhänge bleiben ungeschützt. Aktiviere das Signieren für die von dir vorgesehenen Konten und Schlüssel."],
     save: ["Save settings", "Einstellungen speichern"],
@@ -30,13 +42,13 @@
   let connected = false;
   function localize() {
     document.documentElement.lang = t("en", "de");
+    $("extensionVersion").textContent = t("Extension", "Erweiterung") + " · " + api.runtime.getManifest().version;
     for (const element of document.querySelectorAll("[data-label]")) {
       element.textContent = t(...labels[element.dataset.label]);
     }
   }
-  for (const name of ["enabled", "sign", "encrypt", "verify", "remember"]) $(name).checked = prefs[name];
+  for (const name of ["enabled", "sign", "encrypt", "verify", "compact", "autoPlain", "remember"]) $(name).checked = prefs[name];
   $("language").value = prefs.language;
-  $("ownKey").value = prefs.ownKey;
   localize();
   const algorithm = part => part.curve || ({1: "RSA", 22: "Ed25519"})[part.algorithm] || part.algorithm;
   const date = value => value ? new Date(Number(value) * 1000).toISOString().slice(0, 10) : "—";
@@ -45,16 +57,13 @@
     select.add(option);
     return option;
   }
-  function fill(select, current) {
+  function fill(select, current, usage = "s") {
     const choices = new Set();
     select.replaceChildren();
     add(select, "", t("No assignment", "Keine Zuordnung"));
     for (const key of keys) {
       for (const part of [key, ...key.subkeys]) {
-        if (fp(part.fingerprint) && part.available && part.usage.includes("s") &&
-            !part.usage.includes("D") && !["r", "e", "d", "i"].includes(key.validity) &&
-            !["r", "e", "d", "i"].includes(part.validity) &&
-            (!part.expires || Number(part.expires) > Date.now() / 1000)) {
+        if (usablePart(key, part, usage)) {
           choices.add(part.fingerprint);
           add(select, part.fingerprint, [key.uids[0]?.value, algorithm(part), part.fingerprint].filter(Boolean).join(" · "));
         }
@@ -70,8 +79,10 @@
     try {
       const status = await request({op: "get_status"});
       if (!status?.ok) throw new Error(status?.error ?? "host_unavailable");
-      const result = await request({op: "list_secret_keys"});
-      if (!result?.ok) throw new Error(result?.error);
+      const [result, publicKeys] = await Promise.all([
+        request({op: "list_secret_keys"}), request({op: "list_public_keys"}),
+      ]);
+      if (!result?.ok || !publicKeys?.ok) throw new Error(result?.error ?? publicKeys?.error);
       keys = result.keys;
       connected = true;
       fill($("signer"), $("signer").value);
@@ -79,10 +90,14 @@
         option => option.value === result.default_signer
       )) $("signer").value = result.default_signer;
       fill($("accountSigner"), $("accountSigner").value);
-      $("keys").replaceChildren(...keys.flatMap(key => [key, ...key.subkeys].map(part => {
+      fill($("ownKey"), $("ownKey").value, "e");
+      const privateParts = new Set(keys.flatMap(key => [key, ...key.subkeys])
+        .filter(part => part.available).map(part => part.fingerprint));
+      $("keys").replaceChildren(...publicKeys.keys.flatMap(key => [key, ...key.subkeys].map(part => {
         const item = document.createElement("li");
         item.textContent = [key.uids.map(uid => uid.value).join(", "), part.fingerprint, algorithm(part),
-          date(part.created), date(part.expires), part.usage].join(" · ");
+          date(part.created), date(part.expires), part.usage, privateParts.has(part.fingerprint)
+            ? t("private part available", "Privater Schlüsselteil verfügbar") : ""].filter(Boolean).join(" · ");
         return item;
       })));
       setStatus(t("Connected", "Verbunden") + " · GnuPG " + status.gpg + " · GmailPGP Host " + status.host);
@@ -98,10 +113,11 @@
   $("language").addEventListener("change", localize);
   fill($("signer"), prefs.signer);
   fill($("accountSigner"), "");
+  fill($("ownKey"), prefs.ownKey, "e");
   mappings();
   document.querySelector("form").addEventListener("submit", async event => {
     event.preventDefault();
-    const update = Object.fromEntries(["enabled", "sign", "encrypt", "verify", "remember"].map(name => [name, $(name).checked]));
+    const update = Object.fromEntries(["enabled", "sign", "encrypt", "verify", "compact", "autoPlain", "remember"].map(name => [name, $(name).checked]));
     if (account()) {
       if ($("accountSigner").value) accounts[account()] = $("accountSigner").value;
       else delete accounts[account()];
@@ -147,6 +163,76 @@
       setStatus(error($("language").value, failure.message));
     } finally {
       $("export").disabled = false;
+    }
+  });
+  let importText = null;
+  let importRevision = 0;
+  let importing = false;
+  const importStatus = value => { $("importStatus").textContent = value; };
+  const resetPreview = () => {
+    importRevision++;
+    importText = null;
+    $("import").disabled = true;
+    $("importKeys").replaceChildren();
+    importStatus("");
+  };
+  $("importText").addEventListener("input", resetPreview);
+  $("importFile").addEventListener("change", async () => {
+    resetPreview();
+    const revision = importRevision;
+    const file = $("importFile").files[0];
+    if (!file) return;
+    if (file.size > 120_000) {
+      importStatus(error($("language").value, "timeout_or_limit"));
+      return;
+    }
+    try {
+      const content = await file.text();
+      if (revision === importRevision) $("importText").value = content;
+    } catch {
+      if (revision === importRevision) importStatus(error($("language").value, "invalid_public_key"));
+    } finally {
+      $("importFile").value = "";
+    }
+  });
+  $("preview").addEventListener("click", async event => {
+    if (!event.isTrusted || importing) return;
+    resetPreview();
+    const revision = importRevision;
+    const input = $("importText").value;
+    try {
+      const result = await request({op: "preview_public_key", text: input});
+      if (revision !== importRevision || input !== $("importText").value) return;
+      if (!result?.ok || !result.keys?.length) throw new Error(result?.error);
+      for (const key of result.keys) {
+        const item = document.createElement("li");
+        item.textContent = [key.fingerprint, ...key.uids.map(uid => uid.value),
+          ...key.subkeys.map(part => part.fingerprint)].filter(Boolean).join(" · ");
+        $("importKeys").append(item);
+      }
+      importText = input;
+      $("import").disabled = false;
+    } catch (failure) {
+      if (revision === importRevision) importStatus(error($("language").value, failure.message));
+    }
+  });
+  $("import").addEventListener("click", async event => {
+    if (!event.isTrusted || importing || importText === null || importText !== $("importText").value) return;
+    const input = importText;
+    resetPreview();
+    importing = true;
+    $("importText").disabled = $("importFile").disabled = $("preview").disabled = true;
+    try {
+      const result = await request({op: "import_public_key", text: input});
+      if (!result?.ok) throw new Error(result?.error);
+      $("importText").value = "";
+      importStatus(t("Public keys imported.", "Öffentliche Schlüssel importiert."));
+      await refresh();
+    } catch (failure) {
+      importStatus(error($("language").value, failure.message));
+    } finally {
+      importing = false;
+      $("importText").disabled = $("importFile").disabled = $("preview").disabled = false;
     }
   });
   await refresh();

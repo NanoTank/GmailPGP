@@ -1,5 +1,5 @@
 (() => {
-  const {api, settings, request, text, error} = PGP;
+  const {api, settings, request, text, error, uidEmail, signatureDetails} = PGP;
   const BODY = ".a3s";
   const MESSAGE = ".adn";
   const BEGIN = "-----BEGIN PGP SIGNED MESSAGE-----";
@@ -9,6 +9,7 @@
   const END_ENCRYPTED = "-----END PGP MESSAGE-----";
   const runs = new WeakMap();
   const tracked = new Set();
+  const panels = new WeakMap();
   const pending = new Set();
   const jobs = [];
   let active = 0;
@@ -22,22 +23,24 @@
     return node;
   };
   function parse(value) {
-    const lines = value.replace(/\r\n/g, "\n").split("\n");
     const result = [];
     let start = -1;
-    let signature = -1;
-    for (const [index, raw] of lines.entries()) {
-      if (raw === BEGIN) {
-        start = index;
-        signature = -1;
-      } else if (start >= 0 && raw === SIGNATURE) {
-        if (signature < 0) signature = index;
+    let separator = false;
+    let signature = false;
+    for (const match of value.matchAll(/([^\r\n]*)(?:\r\n|\n|$)/g)) {
+      const [, line] = match;
+      if (line === BEGIN) {
+        start = match.index;
+        separator = false;
+        signature = false;
+      } else if (start >= 0 && !line && !signature) {
+        separator = true;
+      } else if (start >= 0 && line === SIGNATURE) {
+        if (separator && !signature) signature = true;
         else start = -1;
-      } else if (start >= 0 && signature >= 0 && raw === END) {
-        const separator = lines.indexOf("", start + 1);
-        if (separator > start && separator < signature) {
-          result.push(lines.slice(start, index + 1).join("\n"));
-        }
+      } else if (start >= 0 && signature && line === END) {
+        const end = match.index + line.length;
+        result.push({start, end, armor: value.slice(start, end)});
         start = -1;
       }
     }
@@ -88,10 +91,6 @@
     ).trim().toLowerCase()).filter(Boolean));
     return addresses.size === 1 ? [...addresses][0] : "";
   }
-  function uidEmail(value) {
-    const match = /<([^<>\s]+@[^<>\s]+)>\s*$/.exec(value);
-    return (match?.[1] ?? (/^[^<>\s]+@[^<>\s]+$/.test(value) ? value : "")).toLowerCase();
-  }
   function verdict(signature, address) {
     const messages = {
       revoked_key: ["✕ Signing key revoked", "✕ Signaturschlüssel widerrufen"],
@@ -105,19 +104,34 @@
     const matching = signature.uids?.filter(uid => address && uidEmail(uid.value) === address) ?? [];
     if (!address) return t("? Valid signature, sender address unavailable", "? Gültige Signatur, Absenderadresse nicht ermittelbar");
     if (!matching.length) return t("⚠ Valid signature, sender address does not match the key", "⚠ Gültige Signatur, Absenderadresse stimmt mit dem Schlüssel nicht überein");
-    if (matching.some(uid => ["f", "u"].includes(uid.validity))) {
+    if (["fully", "ultimate"].includes(signature.trust) && matching.some(uid => ["f", "u"].includes(uid.validity))) {
       return t("✓ Valid signature and locally trusted sender identity", "✓ Gültige Signatur und lokal vertrauenswürdige Absenderidentität");
     }
     return t("? Valid signature, key identity unverified", "? Gültige Signatur, Schlüsselidentität nicht verifiziert");
   }
-  function describe(signature) {
-    const item = el("li");
-    const time = Number(signature.timestamp) * 1000;
-    const date = Number.isFinite(time) && time >= 0 && time <= 8.64e15 ? new Date(time).toISOString() : "";
-    const algorithm = ({1: "RSA", 22: "Ed25519", 27: "Ed25519"})[signature.algorithm] || signature.algorithm;
-    item.textContent = [signature.fingerprint, algorithm, date,
-      signature.uids?.map(uid => uid.value).join(", ")].filter(Boolean).join(" · ");
-    return item;
+  function unsignedText(value) {
+    if (!value.trim()) return null;
+    const section = el("section");
+    section.className = "gmailpgp-unsigned";
+    section.append(el("strong", t("Unsigned text", "Nicht signierter Text")), el("pre", value));
+    return section;
+  }
+  function verificationLink(armor) {
+    const button = el("button", t("Verify in extension tab", "Im Erweiterungstab prüfen"));
+    button.type = "button";
+    button.addEventListener("click", async event => {
+      if (!event.isTrusted || !button.isConnected) return;
+      button.disabled = true;
+      try {
+        const result = await request({op: "open_verification", text: armor, ticket: crypto.randomUUID()});
+        if (!result?.ok) throw new Error();
+      } catch {
+        button.textContent = t("Could not open. Retry", "Öffnen fehlgeschlagen. Erneut versuchen");
+      } finally {
+        button.disabled = false;
+      }
+    });
+    return button;
   }
   function pump() {
     while (active < 2 && jobs.length) {
@@ -127,26 +141,30 @@
       void job.run().finally(() => { --active; pump(); });
     }
   }
+  function removeRun(body, run) {
+    if (!run) return;
+    if (run.inertAdded) body.inert = false;
+    run.panel.remove();
+    runs.delete(body);
+  }
   function render(body) {
-    if (!body.isConnected || body.closest('[contenteditable="true"], [contenteditable="plaintext-only"]')) return;
     const previous = runs.get(body);
-    if (!prefs?.enabled || !body.getClientRects().length) {
-      if (previous) {
-        previous.panel.remove();
-        runs.delete(body);
-      }
+    if (!prefs?.enabled || !body.isConnected || !body.matches(BODY) || body.isContentEditable ||
+        !body.getClientRects().length) {
+      removeRun(body, previous);
       return;
     }
     const value = body.innerText;
     const address = sender(body);
     const language = prefs.language;
-    if (previous?.panel.isConnected && previous.value === value && previous.address === address &&
-        previous.language === language && previous.verify === prefs.verify) return;
-    previous?.panel.remove();
+    if (previous?.panel === body.nextElementSibling && previous.value === value && previous.address === address &&
+        previous.language === language && previous.verify === prefs.verify && previous.compact === prefs.compact) return;
+    removeRun(body, previous);
     const panel = el("aside");
     panel.className = "gmailpgp-result";
-    const run = {value, address, language, panel, verify: prefs.verify};
+    const run = {value, address, language, panel, verify: prefs.verify, compact: prefs.compact};
     runs.set(body, run);
+    panels.set(panel, body);
     tracked.add(body);
     body.insertAdjacentElement("afterend", panel);
     const oversized = value.length > 500_000;
@@ -165,26 +183,43 @@
         : t("○ No inline OpenPGP signature", "○ Keine Inline-OpenPGP-Signatur")));
       return;
     }
-    for (const [index, block] of blocks.slice(0, 8).entries()) {
+    const outside = [];
+    let offset = 0;
+    for (const block of blocks) {
+      outside.push(unsignedText(value.slice(offset, block.start)));
+      offset = block.end;
+    }
+    outside.push(unsignedText(value.slice(offset)));
+    const signedTexts = [];
+    for (const [index, {armor}] of blocks.slice(0, 8).entries()) {
+      if (outside[index]) panel.append(outside[index]);
       const card = el("section");
       const indicator = el("p", t("Checking signature…", "Signatur wird geprüft…"));
+      indicator.className = "gmailpgp-verdict";
+      const verified = el("pre");
+      verified.className = "gmailpgp-verified";
+      verified.hidden = true;
+      verified.dir = "auto";
       indicator.setAttribute("role", "status");
       const details = el("details");
-      details.append(el("summary", t("Covered text · block ", "Erfasster Text · Block ") + (index + 1)),
+      details.append(el("summary", t("Original and signature details · block ", "Original und Signaturdetails · Block ") + (index + 1)),
         el("p", t("The status applies only to this block. Trailing spaces and line endings are canonicalized by OpenPGP.",
           "Der Status gilt nur für diesen Block. OpenPGP normalisiert Zeilenenden und nachgestellte Leerzeichen.")));
-      card.append(indicator, details);
+      const original = el("pre", armor);
+      original.className = "gmailpgp-original";
+      details.append(verificationLink(armor), original);
+      card.append(indicator, verified, details);
       panel.append(card);
       if (jobs.length >= 100) {
         indicator.textContent = t("Verification queue full. Reopen this conversation to retry.", "Prüfwarteschlange voll. Unterhaltung erneut öffnen.");
         continue;
       }
-      const current = () => body.isConnected && panel.isConnected && runs.get(body) === run &&
-        prefs?.enabled && prefs.verify && body.innerText === value && sender(body) === address;
+      const current = () => body.isConnected && body.nextElementSibling === panel && runs.get(body) === run &&
+        prefs?.enabled && prefs.verify && body.matches(BODY) && !body.isContentEditable && body.innerText === value && sender(body) === address;
       jobs.push({current, async run() {
         let response;
         try {
-          response = await request({op: "verify", text: block});
+          response = await request({op: "verify", text: armor});
         } catch {
           response = {ok: false, error: "host_unavailable"};
         }
@@ -194,15 +229,27 @@
           return;
         }
         indicator.textContent = response.signatures.map(signature => verdict(signature, address)).join(" · ");
-        if (typeof response.covered === "string" && response.covered) details.append(el("pre", response.covered));
-        const meta = response.signatures.map(describe).filter(item => item.textContent);
-        if (meta.length) {
-          const list = el("ul");
-          list.append(...meta);
-          details.append(list);
+        for (const signature of response.signatures) {
+          details.insertBefore(el("pre", signatureDetails(signature, t)), original);
         }
+        if (typeof response.covered !== "string" ||
+            !response.signatures.every(signature => signature.state === "valid" && PGP.fp(signature.fingerprint))) return;
+        verified.textContent = response.covered;
+        signedTexts[index] = verified;
+        if (run.compact && !cipherBlocks.length && !body.querySelector("img, video, audio, iframe, svg, canvas, object, embed, input, button") &&
+            blocks.length <= 8 &&
+            signedTexts.filter(Boolean).length === blocks.length) {
+          for (const view of signedTexts) view.hidden = false;
+          panel.classList.add("gmailpgp-compacted");
+          if (!body.inert) {
+            body.inert = true;
+            run.inertAdded = true;
+          }
+        }
+
       }});
     }
+    if (blocks.length <= 8 && outside.at(-1)) panel.append(outside.at(-1));
     if (blocks.length > 8) panel.append(el("p", t("Additional blocks were skipped.", "Weitere Blöcke wurden übersprungen.")));
     pump();
   }
@@ -217,7 +264,7 @@
       pending.clear();
       for (const candidate of tracked) {
         if (candidate.isConnected) continue;
-        runs.get(candidate)?.panel.remove();
+        removeRun(candidate, runs.get(candidate));
         tracked.delete(candidate);
       }
     });
@@ -234,6 +281,11 @@
       const target = change.target instanceof Element ? change.target : change.target.parentElement;
       if (!target || target.closest(".gmailpgp-result, .gmailpgp-compose")) continue;
       if (change.type === "attributes") {
+        if (runs.has(target)) queue(target);
+        if (["style", "class", "contenteditable"].includes(change.attributeName)) {
+          queue(target.closest(BODY));
+          continue;
+        }
         const message = target.closest(MESSAGE);
         if (message) collect(message);
         continue;
@@ -244,6 +296,7 @@
         if (message && [...change.addedNodes, ...change.removedNodes].some(node =>
           node instanceof Element && (node.matches(".gD") || node.querySelector(".gD")))) collect(message);
         for (const node of change.addedNodes) collect(node);
+        for (const node of change.removedNodes) queue(panels.get(node));
         if (change.removedNodes.length && !queued) {
           const first = tracked.values().next().value;
           if (first) queue(first);
@@ -251,7 +304,7 @@
       }
     }
   }).observe(document, {subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ["email", "data-hovercard-id", "aria-expanded", "hidden"]});
+    attributeFilter: ["email", "data-hovercard-id", "aria-expanded", "hidden", "class", "style", "contenteditable"]});
   const refresh = () => settings().then(result => {
     prefs = result;
     if (!initialScan || prefs.enabled) {
@@ -262,7 +315,7 @@
     }
   }).catch(() => {});
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && ["language", "verify", "enabled"].some(key => key in changes)) void refresh();
+    if (area === "local" && ["language", "verify", "enabled", "compact"].some(key => key in changes)) void refresh();
   });
   void refresh();
 })();

@@ -6,7 +6,8 @@ import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.1.0"
+VERSION = "0.1.1"
+ICON_SIZES = (16, 32, 48, 128)
 
 
 def build(browser, destination):
@@ -15,6 +16,9 @@ def build(browser, destination):
     for path in sorted(source.iterdir()):
         if path.suffix in {".js", ".css", ".html"}:
             shutil.copyfile(path, destination / path.name)
+    icons = {str(size): f"icon-{size}.png" for size in ICON_SIZES}
+    for icon in icons.values():
+        shutil.copyfile(source / icon, destination / icon)
     manifest = {
         "manifest_version": 3,
         "name": "GmailPGP",
@@ -22,7 +26,8 @@ def build(browser, destination):
         "version_name": VERSION + " experimental",
         "description": "Experimental local OpenPGP for Gmail",
         "permissions": ["nativeMessaging", "storage"],
-        "action": {"default_title": "GmailPGP"},
+        "icons": icons,
+        "action": {"default_title": "GmailPGP", "default_icon": icons},
         "content_scripts": [{"matches": ["https://mail.google.com/mail/*"],
                              "js": ["api.js", "compose-text.js", "compose.js", "incoming.js"], "css": ["content.css"],
                              "run_at": "document_start"}],

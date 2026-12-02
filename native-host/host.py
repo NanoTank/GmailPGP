@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Single-request native messaging bridge. No diagnostic data on stderr."""
+import base64
+import binascii
 import ctypes
 import json
 import os
@@ -13,7 +15,7 @@ import sys
 import time
 
 NAME = "com.nanotank.gmailpgp"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 GECKO = "gmailpgp@nanotank.github.io"
 LIMIT = 1_000_000
 TEXT = 120_000
@@ -23,6 +25,7 @@ SCHEMAS = {
     "sign": ("text", "signer"), "verify": ("text",),
     "encrypt": ("text", "recipients"), "sign_and_encrypt": ("text", "recipients", "signer"),
     "decrypt": ("text",), "export_public_key": ("fingerprint",),
+    "preview_public_key": ("text",), "import_public_key": ("text",),
 }
 
 
@@ -136,6 +139,10 @@ def keys(secret=False):
     rc, listing, _ = run(["--with-colons", "--fixed-list-mode", "--with-fingerprint",
                           "--with-subkey-fingerprint", "--list-secret-keys" if secret else "--list-keys"])
     require(rc == 0, "key_listing_failed")
+    return parse_keys(listing, secret)
+
+
+def parse_keys(listing, secret=False):
     result = []
     primary = current = None
     for line in listing.split("\n"):
@@ -158,6 +165,75 @@ def keys(secret=False):
             uid = re.sub(rb"\\x([a-fA-F0-9]{2})", lambda match: bytes.fromhex(match[1].decode()), raw)
             primary["uids"].append({"value": uid.decode("utf-8", "replace"), "validity": fields[1]})
     return result
+
+
+PUBLIC_ARMOR = re.compile(
+    r"-----BEGIN PGP PUBLIC KEY BLOCK-----\n"
+    r"(?:[A-Za-z][A-Za-z-]*: [^\n]*\n)*\n"
+    r"([A-Za-z0-9+/=\n]+)\n-----END PGP PUBLIC KEY BLOCK-----"
+)
+
+
+def public_packets(message):
+    match = PUBLIC_ARMOR.fullmatch(message.replace("\r\n", "\n").strip())
+    require(match, "invalid_public_key")
+    lines = match[1].split("\n")
+    if len(lines[-1]) == 5 and lines[-1].startswith("="):
+        lines.pop()
+    try:
+        packets = base64.b64decode("".join(lines), validate=True)
+    except binascii.Error:
+        raise Failure("invalid_public_key") from None
+    cursor = 0
+    count = 0
+    while cursor < len(packets):
+        header = packets[cursor]
+        cursor += 1
+        require(header & 128, "invalid_public_key")
+        if header & 64:
+            tag = header & 63
+            require(cursor < len(packets), "invalid_public_key")
+            length = packets[cursor]
+            cursor += 1
+            if 192 <= length < 224:
+                require(cursor < len(packets), "invalid_public_key")
+                length = ((length - 192) << 8) + packets[cursor] + 192
+                cursor += 1
+            elif length == 255:
+                require(cursor + 4 <= len(packets), "invalid_public_key")
+                length = int.from_bytes(packets[cursor:cursor + 4], "big")
+                cursor += 4
+            else:
+                require(length < 192, "invalid_public_key")
+        else:
+            tag = (header >> 2) & 15
+            lengths = (1, 2, 4)
+            form = header & 3
+            require(form < len(lengths), "invalid_public_key")
+            end = cursor + lengths[form]
+            require(end <= len(packets), "invalid_public_key")
+            length = int.from_bytes(packets[cursor:end], "big")
+            cursor = end
+        require(tag in {2, 6, 13, 14, 17} and (count or tag == 6) and
+                0 < length <= len(packets) - cursor, "invalid_public_key")
+        count += tag == 6
+        cursor += length
+    require(count, "invalid_public_key")
+    return count
+
+
+def public_import(message, save):
+    count = public_packets(message)
+    armor = message.strip().encode("utf-8")
+    rc, listing, _ = run(["--with-colons", "--with-fingerprint", "--with-subkey-fingerprint",
+                          "--import-options", "show-only", "--dry-run", "--import", "-"], armor)
+    preview = parse_keys(listing)
+    require(rc == 0 and len(preview) == count and all(key["fingerprint"] for key in preview),
+            "invalid_public_key")
+    if save:
+        rc, _, records = run(["--import", "-"], armor)
+        require(rc == 0 and any(code == "IMPORT_OK" for code, _ in records), "import_failed")
+    return {"keys": preview}
 
 
 def valid_key(key):
@@ -197,8 +273,12 @@ def signatures(records):
         if len(fields) >= 9 and FPR.fullmatch(fields[0]):
             primary = fields[9] if len(fields) > 9 else fields[0]
             key = next((key for key in keyring if key["fingerprint"] == primary), None)
+            part = next((part for part in [key, *key["subkeys"]]
+                         if part["fingerprint"] == fields[0]), None) if key else None
             result.update(fingerprint=fields[0], timestamp=fields[2], algorithm=fields[6],
-                          uids=key["uids"] if key else [])
+                          curve=part["curve"] if part else "", uids=key["uids"] if key else [],
+                          trust=next((code.removeprefix("TRUST_").lower() for code in tags
+                                      if code.startswith("TRUST_")), "unknown"))
         results.append(result)
     return results
 
@@ -243,12 +323,18 @@ def dispatch(request):
         return {"text": output}
 
     message = request["text"]
+    if op in {"preview_public_key", "import_public_key"}:
+        return public_import(message, op == "import_public_key")
     if op in {"verify", "decrypt", "sign"}:
         message = message.replace("\r\n", "\n")
     data = message.encode("utf-8")
     if op == "verify":
+        markers = re.findall(r"(?m)^-----[A-Z ]+-----$", message)
         require(message.startswith("-----BEGIN PGP SIGNED MESSAGE-----\n") and
-                message.rstrip("\r\n").endswith("-----END PGP SIGNATURE-----"), "invalid_armor")
+                message.rstrip("\n").endswith("\n-----END PGP SIGNATURE-----") and
+                [marker for marker in markers if " PGP " in marker] ==
+                ["-----BEGIN PGP SIGNED MESSAGE-----", "-----BEGIN PGP SIGNATURE-----",
+                 "-----END PGP SIGNATURE-----"], "invalid_armor")
         rc, covered, records = run(["--output", "-", "--verify", "-"], data)
         results = signatures(records)
         if rc != 0:
@@ -264,11 +350,12 @@ def dispatch(request):
         tags = dict(records)
         require("BADMDC" not in tags and "ERRMDC" not in tags, "integrity_failed")
         sequence = [code for code, _ in records
-                    if code in {"BEGIN_DECRYPTION", "DECRYPTION_INFO", "PLAINTEXT", "DECRYPTION_OKAY", "END_DECRYPTION"}]
+                    if code in {"BEGIN_DECRYPTION", "DECRYPTION_INFO", "PLAINTEXT", "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION"}]
         info = tags.get("DECRYPTION_INFO", "").split()
-        integrity = info[:1] == ["2"] and info[2:3] in ([], ["0"]) and "GOODMDC" in tags
+        mdc = info[:1] == ["2"] and (len(info) == 2 or (len(info) == 3 and info[2] == "0"))
+        ocb = len(info) == 3 and info[0] == "0" and info[1] in {"7", "8", "9"} and info[2] == "2"
         require(sequence == ["BEGIN_DECRYPTION", "DECRYPTION_INFO", "PLAINTEXT",
-                             "DECRYPTION_OKAY", "END_DECRYPTION"] and integrity and
+                             "DECRYPTION_OKAY", "GOODMDC", "END_DECRYPTION"] and (mdc or ocb) and
                 "DECRYPTION_FAILED" not in tags,
                 "missing_secret_key" if "NO_SECKEY" in tags else "decryption_failed")
         require(rc == 0 or (rc == 1 and any(tag in tags for tag in ("NO_PUBKEY", "BADSIG", "ERRSIG"))),

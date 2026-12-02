@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1 · experimental
+
+- Compact per-block signature view sourced from GnuPG, with unsigned-text labels, original armor, signature metadata and isolated re-verification.
+- Gmail surface-aware controls, original extension icon and grouped English and German settings.
+- Explicit preview and confirmation for supported rich-text signing, with optional automatic conversion disabled by default.
+- Shared text insertion for signed and encrypted drafts, with read-back and repeat checks at the regular Send control.
+- Ranked recipient key suggestions, a private-key-backed selector for an optional sender copy and confirmed local public-key import.
+- Authenticated AES/OCB AEAD decryption when GnuPG reports the expected integrity sequence. Outbound encryption stays on the interoperable MDC path.
+- SHA-256 CI checkout, deterministic browser and Linux archives, and expanded native and simulated browser tests.
+
 ## 0.1.0 · experimental
 
 - Shared Manifest V3 extension with separate Chromium and Firefox manifests and a single Linux GnuPG host.
@@ -7,4 +17,4 @@
 - Incoming Clearsign verification, exact covered text and separate local identity assessment.
 - Isolated encryption and decryption tabs, manual recipient fingerprints and hidden recipient IDs in OpenPGP.
 - User-level native registration, reversible installation and deterministic archives.
-- Practical Gmail acceptance and independent security review pending.
+- Live Chrome signing and received MIME verification passed on Linux with KDE Wayland and four monitors. Independent security review pending.

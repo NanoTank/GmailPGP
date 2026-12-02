@@ -2,9 +2,16 @@
 if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.js");
 
 (() => {
-  const {api, settings, fp} = PGP;
+  const {api, settings, fp, usablePart} = PGP;
   let active = 0;
   const sessions = new Map();
+  const sealing = new Set();
+  const sessionCall = (method, ...args) => PGP.call(api.storage.session, method, ...args);
+  const bindingKey = ticket => "protected:" + ticket;
+  const digest = async value => {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  };
   const ticketPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
   const address = value => typeof value === "string" && value.length <= 254 && /^[^<>\s@,]+@[^<>\s@,]+$/.test(value);
   const bounded = value => typeof value === "string" && value.length > 0 &&
@@ -24,7 +31,12 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
   async function open(mode, ticket, data) {
     if (typeof ticket !== "string" || !ticketPattern.test(ticket) || sessions.has(ticket)) return {ok: false};
     for (const [id, session] of sessions) if (session.expires < Date.now()) sessions.delete(id);
-    if (sessions.size >= 24) return {ok: false, error: "busy"};
+    const bindings = Object.entries(await sessionCall("get", null))
+      .filter(([key]) => key.startsWith("protected:"));
+    const expired = bindings.filter(([, binding]) => binding.expires < Date.now()).map(([key]) => key);
+    if (expired.length) await sessionCall("remove", expired);
+    if (sessions.has(ticket) || bindings.some(([key]) => key === bindingKey(ticket)) ||
+        sessions.size + bindings.length - expired.length >= 24) return {ok: false, error: "busy"};
     sessions.set(ticket, {mode, data, expires: Date.now() + 30_000});
     try {
       await PGP.call(api.tabs, "create", {url: modePage(mode) + "#" + ticket});
@@ -62,14 +74,47 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       }
     });
   };
-  const supported = new Set(["get_status", "list_secret_keys", "list_public_keys", "export_public_key"]);
+  const supported = new Set(["get_status", "list_secret_keys", "list_public_keys", "export_public_key", "preview_public_key", "import_public_key"]);
   const gmail = sender => sender.frameId === 0 && sender.tab?.id >= 0 &&
     typeof sender.url === "string" && sender.url.startsWith("https://mail.google.com/mail/") &&
     (!sender.origin || sender.origin === "https://mail.google.com");
+  async function seal(request, prefs, ticket) {
+    // Ask the original document whether the ticket and header snapshot are still valid.
+    const options = {frameId: 0};
+    const route = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "validate_editor", ticket}, options);
+    if (!route?.ok || !validRecipients(route.recipients) ||
+        route.recipients.length !== request.fingerprints.length) return {ok: false, error: "compose_changed"};
+    if (prefs.ownKey) {
+      const secret = await native({op: "list_secret_keys"});
+      if (!secret?.ok) return secret;
+      if (!secret.keys.some(key => [key, ...key.subkeys].some(part =>
+        prefs.ownKey === part.fingerprint && usablePart(key, part, "e")))) {
+        return {ok: false, error: "unsuitable_key"};
+      }
+    }
+    const recipients = [...new Set(request.fingerprints.concat(prefs.ownKey ? [prefs.ownKey] : []))];
+    if (!recipients.every(fp)) return {ok: false, error: "unsuitable_key"};
+    const signer = route.sign ? signerFor(prefs, route.account) : "";
+    if (route.sign && !fp(signer)) return {ok: false, error: "unsuitable_key"};
+    const operation = {op: route.sign ? "sign_and_encrypt" : "encrypt", text: request.text, recipients};
+    if (route.sign) operation.signer = signer;
+    const result = await native(operation);
+    if (!result?.ok) return result;
+    if (!bounded(result.text) || !/^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----\n?$/.test(result.text)) {
+      return {ok: false, error: "invalid_armor"};
+    }
+    // The content script receives only the completed armor.
+    const delivered = await PGP.call(api.tabs, "sendMessage", request.tab,
+      {op: "sealed", ticket, text: result.text}, options);
+    if (!delivered?.ok) return {ok: false, error: "compose_changed"};
+    await sessionCall("remove", bindingKey(ticket));
+    return {ok: true};
+  }
   async function handle(request, sender) {
     if (sender.id !== api.runtime.id || !request || typeof request !== "object") return {ok: false};
     if (sender.url === api.runtime.getURL("options.html") && supported.has(request.op)) {
       if (request.op === "export_public_key" && !fp(request.fingerprint)) return {ok: false};
+      if (["preview_public_key", "import_public_key"].includes(request.op) && !bounded(request.text)) return {ok: false};
       return native(request);
     }
     const editor = pageTicket(sender, "editor");
@@ -79,40 +124,41 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       const ticket = editor || viewer;
       const prefs = await settings();
       if (!prefs.enabled) return {ok: false};
+      const owner = sender.tab?.id;
+      if (!Number.isInteger(owner) || owner < 0) return {ok: false};
+      const key = bindingKey(ticket);
       if (request.op === "initialize") {
         const session = sessions.get(ticket);
-        if (!session || session.mode !== mode || session.expires < Date.now()) return {ok: false};
+        if (!session || session.mode !== mode || session.expires < Date.now()) return {ok: false, error: "session_expired"};
         sessions.delete(ticket);
+        // Keep only authorization metadata in session storage. Never store message bodies there.
+        const binding = {owner, mode, expires: Date.now() + 30 * 60_000};
+        if (editor) binding.tab = session.data.tab;
+        else {
+          binding.operation = session.data.verify ? "verify" : "decrypt";
+          binding.digest = await digest(session.data.text);
+        }
+        await sessionCall("set", {[key]: binding});
         return {ok: true, data: session.data};
       }
-      if (viewer && request.op === "decrypt" && bounded(request.text)) {
-        return native({op: "decrypt", text: request.text});
+      const binding = (await sessionCall("get", key))[key];
+      if (!binding || binding.owner !== owner || binding.mode !== mode || binding.expires < Date.now()) {
+        return {ok: false, error: "session_expired"};
+      }
+      if (viewer && request.op === binding.operation && bounded(request.text) && binding.digest === await digest(request.text)) {
+        return native({op: request.op, text: request.text});
       }
       if (editor && request.op === "list_public_keys") return native({op: "list_public_keys"});
-      if (!editor || request.op !== "seal" || !bounded(request.text) ||
-          !Number.isInteger(request.tab) || request.tab < 0 ||
-          !Array.isArray(request.fingerprints) || request.fingerprints.length < 1 ||
-          request.fingerprints.length > 31 || !request.fingerprints.every(fp)) return {ok: false};
-      // Ask the original document whether the ticket and header snapshot are still valid.
-      const options = {frameId: 0};
-      const route = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "validate_editor", ticket}, options);
-      if (!route?.ok || !validRecipients(route.recipients) ||
-          route.recipients.length !== request.fingerprints.length) return {ok: false, error: "compose_changed"};
-      const recipients = [...new Set(request.fingerprints.concat(prefs.ownKey ? [prefs.ownKey] : []))];
-      if (!recipients.every(fp)) return {ok: false, error: "unsuitable_key"};
-      const signer = route.sign ? signerFor(prefs, route.account) : "";
-      if (route.sign && !fp(signer)) return {ok: false, error: "unsuitable_key"};
-      const operation = {op: route.sign ? "sign_and_encrypt" : "encrypt", text: request.text, recipients};
-      if (route.sign) operation.signer = signer;
-      const result = await native(operation);
-      if (!result?.ok) return result;
-      if (!bounded(result.text) || !/^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----\n?$/.test(result.text)) {
-        return {ok: false, error: "invalid_armor"};
+      if (!editor || request.op !== "seal" || !bounded(request.text) || sealing.has(ticket) ||
+          request.tab !== binding.tab || !Array.isArray(request.fingerprints) ||
+          request.fingerprints.length < 1 || request.fingerprints.length > 31 ||
+          !request.fingerprints.every(fp)) return {ok: false};
+      sealing.add(ticket);
+      try {
+        return await seal(request, prefs, ticket);
+      } finally {
+        sealing.delete(ticket);
       }
-      // The content script receives only the completed armor.
-      const delivered = await PGP.call(api.tabs, "sendMessage", request.tab,
-        {op: "sealed", ticket, text: result.text}, options);
-      return delivered?.ok ? {ok: true} : {ok: false, error: "compose_changed"};
     }
     if (!gmail(sender)) return {ok: false};
     if (request.op === "open_options") {
@@ -121,6 +167,10 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     }
     const prefs = await settings();
     if (!prefs.enabled) return {ok: false};
+    if (request.op === "open_verification" && bounded(request.text) &&
+        /^-----BEGIN PGP SIGNED MESSAGE-----\r?\n/.test(request.text)) {
+      return open("viewer", request.ticket, {text: request.text, language: prefs.language, verify: true});
+    }
     if (request.op === "open_viewer" && bounded(request.text) && /^-----BEGIN PGP MESSAGE-----\r?\n/.test(request.text)) {
       return open("viewer", request.ticket, {text: request.text, language: prefs.language});
     }
@@ -138,6 +188,14 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     }
     return {ok: false};
   }
+  api.tabs.onRemoved.addListener(async tab => {
+    try {
+      const entries = Object.entries(await sessionCall("get", null));
+      const closed = entries.filter(([key, binding]) => key.startsWith("protected:") &&
+        (binding.owner === tab || binding.tab === tab)).map(([key]) => key);
+      if (closed.length) await sessionCall("remove", closed);
+    } catch { /* Expiration also removes stale bindings. */ }
+  });
   api.action.onClicked.addListener(() => {
     PGP.call(api.runtime, "openOptionsPage").catch(() => {});
   });

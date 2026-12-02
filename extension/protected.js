@@ -1,5 +1,5 @@
 (async () => {
-  const {request, text, error, fp} = PGP;
+  const {request, text, error, uidEmail, usablePart} = PGP;
   const $ = id => document.getElementById(id);
   const form = document.querySelector("form");
   const editor = document.body.dataset.mode === "editor";
@@ -7,9 +7,11 @@
   const ready = await request({op: "initialize"}).catch(() => null);
   const language = ready?.data?.language ?? "auto";
   const t = (en, de) => text(language, en, de);
+  const verify = !editor && ready?.data?.verify === true;
   document.documentElement.lang = t("en", "de");
   set("heading", editor ? t("GmailPGP protected editor", "GmailPGP geschützter Editor") :
-    t("GmailPGP decrypted message", "GmailPGP entschlüsselte Nachricht"));
+    verify ? t("GmailPGP signature verification", "GmailPGP Signaturprüfung") :
+      t("GmailPGP decrypted message", "GmailPGP entschlüsselte Nachricht"));
   if (!ready?.ok) {
     set("status", t("This session expired. Reopen it from Gmail.", "Diese Sitzung ist abgelaufen. Erneut aus Gmail öffnen."));
     return;
@@ -29,19 +31,24 @@
       set("status", error(language, response?.error ?? "host_unavailable"));
       return;
     }
+    const candidates = response.keys.flatMap(key => [key, ...key.subkeys]
+      .filter(part => usablePart(key, part, "e")).map(part => ({key, part})));
     for (const address of session.recipients) {
       const label = document.createElement("label");
       label.textContent = address;
       const select = document.createElement("select");
       select.required = true;
       select.add(new Option(t("Select confirmed fingerprint", "Bestätigten Fingerabdruck auswählen"), ""));
-      for (const key of response.keys) {
-        if (["r", "e", "d", "i"].includes(key.validity) || key.usage.includes("D")) continue;
-        for (const part of [key, ...key.subkeys]) {
-          if (!fp(part.fingerprint) || !part.usage.includes("e") || part.usage.includes("D") ||
-              ["r", "e", "d", "i"].includes(part.validity) || (part.expires && Number(part.expires) <= Date.now() / 1000)) continue;
-          select.add(new Option([part.fingerprint, key.uids.map(uid => uid.value).join(", ")].join(" · "), part.fingerprint));
-        }
+      const ranked = candidates.map(({key, part}) => {
+        const matching = key.uids.filter(uid => uidEmail(uid.value) === address);
+        const trusted = (matching.length ? matching : key.uids).some(uid => ["f", "u"].includes(uid.validity));
+        return {key, part, matching, trusted, rank: (matching.length ? 2 : 0) + Number(trusted)};
+      }).sort((a, b) => b.rank - a.rank);
+      for (const {key, part, matching, trusted} of ranked) {
+        const trust = trusted ? t("local trust", "lokales Vertrauen") : t("unverified identity", "ungeprüfte Identität");
+        const match = matching.length ? t("address match", "passende Adresse") + " · " : "";
+        select.add(new Option(match + [part.fingerprint, trust, key.uids.map(uid => uid.value).join(", ")]
+          .filter(Boolean).join(" · "), part.fingerprint));
       }
       label.append(select);
       $("recipients").append(label);
@@ -49,18 +56,23 @@
     }
     for (const control of choices) control.addEventListener("change", () => { $("confirmed").checked = false; });
   } else {
-    set("submit", t("Decrypt locally", "Lokal entschlüsseln"));
+    set("submit", verify ? t("Verify locally", "Lokal prüfen") : t("Decrypt locally", "Lokal entschlüsseln"));
   }
   form.hidden = false;
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!event.isTrusted || $("submit").disabled) return;
+    if (!event.isTrusted || $("submit").disabled || (editor && !$("confirmed").checked)) return;
     $("submit").disabled = true;
+    if (editor) {
+      $("body").readOnly = true;
+      $("confirmed").disabled = true;
+      for (const select of choices) select.disabled = true;
+    }
     set("status", t("Working locally. Check Pinentry if prompted.", "Lokale Verarbeitung läuft. Bei einer Abfrage Pinentry beachten."));
     try {
       const response = await request(editor
         ? {op: "seal", tab: session.tab, fingerprints: choices.map(select => select.value), text: $("body").value}
-        : {op: "decrypt", text: session.text});
+        : {op: verify ? "verify" : "decrypt", text: session.text});
       if (!response?.ok) {
         set("status", response?.error === "compose_changed"
           ? t("Gmail draft changed. Reopen the protected editor from Gmail.", "Gmail-Entwurf geändert. Geschützten Editor erneut aus Gmail öffnen.")
@@ -72,7 +84,23 @@
         $("body").value = "";
         set("status", t("Encryption complete. Return to the draft and click Send.", "Verschlüsselung abgeschlossen. Zum Entwurf zurückkehren und auf Senden klicken."));
       } else {
-        set("body", response.text);
+        const fullyVerified = verify && response.signatures.length &&
+          response.signatures.every(signature => signature.state === "valid" && PGP.fp(signature.fingerprint)) && typeof response.covered === "string";
+        set("body", verify ? (fullyVerified ? response.covered : session.text) : response.text);
+        if (verify) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.textContent = t("Original and signature details", "Original und Signaturdetails");
+          const original = document.createElement("pre");
+          original.textContent = session.text;
+          details.append(summary, original);
+          for (const signature of response.signatures) {
+            const metadata = document.createElement("pre");
+            metadata.textContent = PGP.signatureDetails(signature, t);
+            details.append(metadata);
+          }
+          $("body").after(details);
+        }
         const states = {
           valid: ["Valid cryptographic signature", "Kryptografisch gültige Signatur"],
           revoked_key: ["Signing key revoked", "Signaturschlüssel widerrufen"],
@@ -92,6 +120,11 @@
       set("status", error(language, "host_unavailable"));
     } finally {
       $("submit").disabled = false;
+      if (editor) {
+        $("body").readOnly = false;
+        $("confirmed").disabled = false;
+        for (const select of choices) select.disabled = false;
+      }
     }
   });
   const clean = () => {

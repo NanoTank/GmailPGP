@@ -13,7 +13,7 @@
   let storageFailed = false;
   let scheduled = false;
   const t = (en, de) => text(prefs?.language ?? "auto", en, de);
-  const own = element => element.closest(".gmailpgp-compose, .gmailpgp-status-row");
+  const own = element => element.closest(".gmailpgp-compose, .gmailpgp-status-row, .gmailpgp-preview-source");
   const label = element => ["data-tooltip", "aria-label", "title"].map(name => element.getAttribute(name) ?? "");
   const controlLabel = value => value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   function isSend(element) {
@@ -64,8 +64,8 @@
   const hasAttachment = root => root.querySelector(
     '[download], [data-attachment-id], .dL, [aria-label^="Remove attachment"], [aria-label^="Anhang entfernen"]'
   );
-  function encryptionRecipients(root, body) {
-    if (normalized(body.innerText).trim() || hasAttachment(root)) return null;
+  function encryptionRecipients(root, body, expected = "") {
+    if ((expected ? normalized(body.innerText) !== expected : normalized(body.innerText).trim()) || hasAttachment(root)) return null;
     const chips = [...root.querySelectorAll("[email]")].filter(element =>
       !body.contains(element) && !element.closest('[name="from"], [role="menu"], [role="listbox"]') &&
       element.closest(ROOT) === root);
@@ -105,11 +105,14 @@
       status(state, error(prefs?.language ?? "auto", failure.message));
     }
   }
-  function routeValid(root, state) {
-    if (!prefs?.enabled || !state.encrypt || !state.route || !state.body.isConnected || state.sent ||
+  function routeValid(root, state, expected = "") {
+    if (!prefs?.enabled || !state.encrypt || !state.route || !state.body.isConnected || (state.sent && !expected) ||
         !state.button.isConnected || !isSend(state.button) || state.route.sign !== state.sign ||
         encryptionSnapshot(root, state.body) !== state.route.headers) return false;
-    const actual = encryptionRecipients(root, state.body);
+    const pair = compose(root);
+    if (pair?.body !== state.body || pair.button !== state.button || !state.body.isContentEditable ||
+        !root.isConnected || state.button.matches(":disabled, [aria-disabled=true]")) return false;
+    const actual = encryptionRecipients(root, state.body, expected);
     return actual && JSON.stringify(actual) === JSON.stringify(state.route.recipients);
   }
   api.runtime.onMessage.addListener((message, sender, respond) => {
@@ -211,11 +214,12 @@
     ui.append(labelNode, encryptLabel);
     states.set(root, state);
     tracked.add(root);
-    toggle.addEventListener("change", () => {
-      if (state.busy || state.sent) {
+    toggle.addEventListener("change", event => {
+      if (!event.isTrusted || state.busy || state.sent) {
         toggle.checked = state.sign;
         return;
       }
+      state.statusRow.querySelector(".gmailpgp-conversion")?.remove();
       state.sign = toggle.checked;
       invalidate(state);
       status(state, state.encrypt ? t("Click Send to open the protected editor for this draft.",
@@ -226,10 +230,11 @@
       }
     });
     encryptToggle.addEventListener("change", event => {
-      if (state.busy || state.sent) {
+      if (!event.isTrusted || state.busy || state.sent) {
         encryptToggle.checked = state.encrypt;
         return;
       }
+      state.statusRow.querySelector(".gmailpgp-conversion")?.remove();
       state.encrypt = encryptToggle.checked;
       invalidate(state);
       status(state, state.encrypt ? unsafeEncryption(t) : "");
@@ -309,7 +314,7 @@
     const addresses = [...root.querySelectorAll("[email], [data-hovercard-id], input, textarea, [name=from]")].filter(
       node => !body.contains(node) && !own(node)
     ).map(node => [node.getAttribute("email"), node.getAttribute("data-hovercard-id"), node.value, node.getAttribute("name")]);
-    return JSON.stringify([account(), addresses]);
+    return JSON.stringify([snapshot(root, body), addresses, prefs.ownKey, prefs.signer, prefs.accounts]);
   }
   function snapshot(root, body) {
     const names = '[name="subjectbox" i], [name="subject" i], [name="from" i], [name="to" i], [name="cc" i], [name="bcc" i]';
@@ -395,29 +400,36 @@
     status(state, t("Send was handed to Gmail. Check Gmail's confirmation.", "Versand an Gmail übergeben. Gmail-Bestätigung prüfen."));
   }
   function sendSealed(root, state) {
-    if (!routeValid(root, state)) {
-      invalidate(state);
-      status(state, unsafeEncryption(t));
-      return;
-    }
-    const {body, sealed, button} = state;
+    const {body, sealed} = state;
     const original = [...body.childNodes].map(node => node.cloneNode(true));
-    let inserted = false;
+    let attempted = false;
+    const check = () => signingCheck(routeValid(root, state, sealed) && plain(body), "insert_mismatch");
     state.inserting = true;
     try {
-      inserted = insert(body, sealed);
+      signingCheck(routeValid(root, state), "recipients_changed");
+      insert(body, sealed, () => {
+        signingCheck(routeValid(root, state), "recipients_changed");
+        signingCheck(document.activeElement === body || body.contains(document.activeElement), "editor_focus");
+        attempted = true;
+      });
+      if (normalized(body.innerText) !== sealed || !plain(body)) {
+        signingCheck(document.activeElement === body || body.contains(document.activeElement), "editor_focus");
+        const inserted = normalized(body.innerText);
+        signingCheck(routeValid(root, state, inserted), "recipients_changed");
+        insertPlainLines(body, sealed);
+      }
+      check();
+      dispatchSend(state, check);
+    } catch {
+      if (!state.sent && attempted && body.isConnected) {
+        body.replaceChildren(...original);
+        body.dispatchEvent(new Event("input", {bubbles: true}));
+      }
+      status(state, t("Gmail changed the draft or armor. Send blocked.", "Gmail hat den Entwurf oder PGP-Block verändert. Versand blockiert."));
     } finally {
       state.inserting = false;
+      invalidate(state);
     }
-    if (!inserted || normalized(body.innerText) !== sealed || encryptionSnapshot(root, body) !== state.route.headers ||
-        !button.isConnected || !body.isConnected || !isSend(button) || hasAttachment(root)) {
-      body.replaceChildren(...original);
-      body.dispatchEvent(new Event("input", {bubbles: true}));
-      status(state, t("Gmail changed the inserted armor. Send blocked.", "Gmail hat den eingefügten PGP-Block verändert. Versand blockiert."));
-      return;
-    }
-    dispatchSend(state);
-    invalidate(state);
   }
   async function verifyBlock(armor, signer, original, source, checkDraft) {
     const fail = code => source === "generated" ? "generated_" + code : code;
@@ -434,27 +446,92 @@
     signingCheck(typeof verified.covered === "string" &&
       canonical(verified.covered) === canonical(original), fail("verify_coverage"));
   }
-  async function sign(root, state) {
-    const {body, button, toggle} = state;
-    if (state.busy || state.sent || !body.isContentEditable || !prefs?.enabled) return;
-    if (!plain(body)) {
-      status(state, t("Switch Gmail to plain text and review the draft before sending.",
-        "Gmail auf Klartext umstellen und den Entwurf vor dem Versand prüfen."));
-      return;
+  function richText(body, state) {
+    const allowed = new Set(["A", "B", "BLOCKQUOTE", "BR", "DIV", "EM", "FONT", "I", "P", "S",
+      "SPAN", "STRIKE", "STRONG", "U", "WBR"]);
+    const elements = [...body.querySelectorAll("*")];
+    if (elements.some(node => !allowed.has(node.tagName) || node.hidden || !node.getClientRects().length || getComputedStyle(node).visibility !== "visible")) return null;
+    const copy = make("div");
+    copy.className = "gmailpgp-preview-source";
+    const copyText = (source, target) => {
+      for (const node of source.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) target.append(document.createTextNode(node.data));
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const child = make(node.tagName === "A" ? "span" : node.tagName.toLowerCase());
+        if (node.tagName === "A") {
+          const href = node.getAttribute("href");
+          if (!href || !/^(?:https?:|mailto:)/i.test(href) || /[\r\n\t]/.test(href)) return false;
+          if (!copyText(node, child)) return false;
+          if (node.innerText.trim() !== href) child.append(document.createTextNode(" <" + href + ">"));
+        } else if (!copyText(node, child)) return false;
+        target.append(child);
+      }
+      return true;
+    };
+    if (!copyText(body, copy)) return null;
+    state.statusRow.after(copy);
+    try {
+      return normalized(copy.innerText);
+    } finally {
+      copy.remove();
     }
-    const original = normalized(body.innerText);
+  }
+  function offerConversion(root, state, draft) {
+    status(state, t("Inline OpenPGP protects plain text. Review the conversion before signing.",
+      "Inline-OpenPGP schützt Klartext. Prüfe die Umwandlung vor dem Signieren."));
+    const view = make("div");
+    view.className = "gmailpgp-conversion";
+    view.append(make("pre", draft.original));
+    const action = (label, callback) => {
+      const button = make("button", label);
+      button.type = "button";
+      button.addEventListener("click", event => {
+        if (!event.isTrusted || !view.isConnected) return;
+        view.remove();
+        callback();
+      });
+      view.append(button);
+    };
+    action(t("Convert and send signed", "Umwandeln und signiert senden"), () => void sign(root, state, draft));
+    action(t("Cancel", "Abbrechen"), () => status(state, ""));
+    state.statusRow.append(view);
+  }
+  async function sign(root, state, conversion = null) {
+    const {body, toggle} = state;
+    if (state.busy || state.sent || !body.isContentEditable || !prefs?.enabled) return;
+    state.statusRow.querySelector(".gmailpgp-conversion")?.remove();
+    const headers = snapshot(root, body);
+    const selection = signerSettings();
+    if (!conversion && !plain(body)) {
+      const html = body.innerHTML;
+      const original = richText(body, state);
+      if (original === null) {
+        status(state, t("This draft contains content that needs manual conversion. Review it in Gmail plain-text mode.",
+          "Dieser Entwurf enthält Inhalte, die manuell umgewandelt werden müssen. Prüfe ihn im Gmail-Klartextmodus."));
+        return;
+      }
+      conversion = {html, original, headers, selection};
+      if (!prefs.autoPlain) {
+        offerConversion(root, state, conversion);
+        return;
+      }
+    }
+    const original = conversion?.original ?? normalized(body.innerText);
     if (!original.trim() || /(?:^|\n)-----BEGIN PGP /.test(original)) {
       status(state, t("Use a nonempty draft without existing OpenPGP armor.",
         "Einen nicht leeren Entwurf ohne vorhandene OpenPGP-Daten verwenden."));
       return;
     }
-    const headers = snapshot(root, body);
-    const selection = signerSettings();
     const guard = () => current(root, state, headers, selection);
     const unchangedDraft = () => {
       guard();
-      signingCheck(plain(body), "body_format_changed");
-      signingCheck(normalized(body.innerText) === original, "body_changed");
+      if (conversion) {
+        current(root, state, conversion.headers, conversion.selection);
+        signingCheck(body.innerHTML === conversion.html && richText(body, state) === original, "body_changed");
+      } else {
+        signingCheck(plain(body), "body_format_changed");
+        signingCheck(normalized(body.innerText) === original, "body_changed");
+      }
     };
     state.busy = true;
     toggle.disabled = true;
@@ -466,6 +543,7 @@
     let editedAfterInsertion = false;
     const edited = () => { editedAfterInsertion = true; };
     try {
+      unchangedDraft();
       const result = await request({op: "sign", text: original, account: account()});
       if (!result?.ok) throw new Error(result?.error);
       signingCheck(typeof result.text === "string" && PGP.fp(result.signer), "signature_response");

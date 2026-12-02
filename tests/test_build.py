@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tarfile
@@ -9,12 +10,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from build import VERSION
 from register import GECKO, chromium_id
 
 
 class PackageTest(unittest.TestCase):
     def test_build_reproducibility_and_permissions(self):
-        packages = ["GmailPGP-0.1.0-" + suffix for suffix in ("chromium.zip", "firefox.zip", "linux.tar.gz")]
+        prefix = "GmailPGP-" + VERSION
+        packages = [prefix + "-" + suffix for suffix in ("chromium.zip", "firefox.zip", "linux.tar.gz")]
         with tempfile.TemporaryDirectory() as working:
             folder = Path(working)
             for name in ("first", "second"):
@@ -34,18 +37,25 @@ class PackageTest(unittest.TestCase):
                     self.assertNotIn("web_accessible_resources", manifest)
                     self.assertNotIn("externally_connectable", manifest)
                     self.assertEqual(manifest["content_scripts"][0]["matches"], ["https://mail.google.com/mail/*"])
+                    self.assertEqual(manifest["version"], VERSION)
+                    self.assertEqual(set(manifest["icons"]), {"16", "32", "48", "128"})
+                    self.assertEqual(manifest["action"]["default_icon"], manifest["icons"])
+                    for pixels, icon in manifest["icons"].items():
+                        data = archive.read(icon)
+                        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+                        self.assertEqual(struct.unpack(">II", data[16:24]), (int(pixels), int(pixels)))
                     names = archive.namelist()
                     for name in manifest["content_scripts"][0]["js"] + ["editor.html", "viewer.html"]:
                         self.assertIn(name, names)
                     self.assertNotIn("chromium-key.txt", names)
             with tarfile.open(folder / "first" / packages[2]) as linux:
                 for script in ("install.sh", "uninstall.sh"):
-                    self.assertEqual(linux.getmember("GmailPGP-0.1.0/scripts/" + script).mode, 0o755)
+                    self.assertEqual(linux.getmember(prefix + "/scripts/" + script).mode, 0o755)
                 for member in linux:
                     self.assertTrue(member.isfile())
-                    self.assertTrue(member.name.startswith("GmailPGP-0.1.0/"))
+                    self.assertTrue(member.name.startswith(prefix + "/"))
                     self.assertEqual(member.mtime, 0)
-                    self.assertNotIn("PRIVATE KEY", linux.extractfile(member).read().decode("utf-8"))
+                    self.assertNotIn(b"PRIVATE KEY", linux.extractfile(member).read())
 
 
 if __name__ == "__main__":

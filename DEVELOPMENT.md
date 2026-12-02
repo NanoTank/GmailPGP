@@ -1,6 +1,18 @@
-# GmailPGP 0.1.0 · Entwicklungsstand
+# GmailPGP 0.1.1 · Entwicklungsstand
 
 Experimenteller Entwicklungsstand auf `feature/initial-implementation`. Die Signaturfunktion ist unter Chrome auf Linux mit KDE Wayland und vier Monitoren praktisch abgenommen. Die browserübergreifende Abnahme und die unabhängige Sicherheitsprüfung stehen aus.
+
+## 0.1.1 experimental
+
+Der Ausgangspunkt `34eba5c` sichert die unter Chrome praktisch abgenommene Signaturfassung. Die unten dokumentierte Gmail-Abnahme gilt für 0.1.0. Für 0.1.1 wurden lokale GnuPG-Tests und simulierte Browser-Fixtures ausgeführt.
+
+- Eingehende Signaturen erhalten eine kompakte, pro Block zugeordnete Darstellung der GnuPG-Prüfausgabe. Originalblock und Metadaten bleiben in den Details zugänglich. Ein Erweiterungstab kann den übergebenen Block separat prüfen.
+- Der normale Senden-Button und die beiden lokalen Prüfungen der Klartextsignatur bleiben erhalten. Unterstützte formatierte Entwürfe erhalten eine Klartextvorschau. Die optionale automatische Umwandlung ist standardmäßig aus.
+- Verschlüsselter Versand nutzt dieselben browserseitigen Einfügemethoden und prüft das zurückgelesene Chiffrat sowie die Empfänger und den Entwurf bei der Sendeübergabe. Der Host akzeptiert AES/OCB-AEAD bei vollständiger GnuPG-Integritätsbestätigung.
+- Die Einstellungen bieten Schlüsselauswahl, lokale öffentliche Importvorschau mit Bestätigung und getrennte Versions- und Verbindungsinformationen.
+- GitHub Actions initialisiert den Checkout explizit mit SHA-256 und prüft das geladene Objekt gegen den Ereignis-Commit. Die Paketierung verwendet unveränderte Erweiterungs- und Host-IDs.
+
+Die [Testanleitung](docs/TESTING.md) enthält die offenen praktischen Fälle. Die [Sicherheitsdokumentation](SECURITY.md) beschreibt die überprüften Grenzen. Eine unabhängige Prüfung und eine erneute Live-Gmail-Abnahme der 0.1.1 stehen aus.
 
 ## Etappe 1 · native Schnittstelle
 
@@ -35,9 +47,8 @@ Bei der Durchsicht wurden GnuPG-Status und Diagnostik auf getrennte Dateideskrip
 ## Offene Anforderungen
 
 - Weitere Gmail-Tests zur Signaturfunktion in Chromium und Firefox, praktische Abnahme der Verschlüsselung, weitere KDE-Szenarien und unabhängige Sicherheitsprüfung.
-- Playwright-Fixtures sowie die isolierte GnuPG-Suite in einer Linux-Sitzung mit nutzbaren Unix-Sockets ausführen und konkrete Browserstände protokollieren.
 - Gmail-Selektoren und Empfängerchips an den beobachteten Varianten abgleichen. Eine unbekannte Versandaktion oder eine neue DOM-Struktur kann die Blockierung umgehen.
-- Geprüfter Import öffentlicher Schlüssel, weiterführende Realbrowser-Automatisierung und Firefox-Signierung. Ein geeigneter, als vollständiger Fingerabdruck konfigurierter GnuPG-Standardschlüssel kann als Vorauswahl erscheinen. Andere Aliasformate werden manuell gewählt.
+- Weiterführende Realbrowser-Automatisierung und Mozilla-Signierung des Firefox-Add-ons. Ein geeigneter, als vollständiger Fingerabdruck konfigurierter GnuPG-Standardschlüssel kann als Vorauswahl erscheinen. Andere Aliasformate werden manuell gewählt.
 - Flatpak-/Snap-Integration je Paket und Portal testen. Brave bleibt optional und unbestätigt.
 
 ## Gmail-Klartextversand unter Chrome, KDE und Wayland
