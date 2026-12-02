@@ -17,6 +17,10 @@ globalThis.fixtureOutcome = "pending";
   check(fixture.native.length === 0, "unauthorized requests never reach host");
   const sign = await call({op: "sign", text: "body", account: "test@example.invalid", signer: secondary});
   check(sign.ok && fixture.native.at(-1).signer === fingerprint, "mapped signer used exactly");
+  fixture.hostVersion = "0.1.1";
+  check((await call({op: "verify", text: "body"})).error === "host_security_update" &&
+    fixture.native.at(-1).op === "get_status", "old host never receives OpenPGP data");
+  fixture.hostVersion = "0.1.2";
   fixture.broken = true;
   const failure = await call({op: "sign", text: "body", account: "test@example.invalid"});
   check(!failure.ok && failure.error === "host_unavailable", "closed native port fails");

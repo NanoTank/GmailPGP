@@ -42,7 +42,7 @@ try {
     await context.waitForEvent("serviceworker", {timeout: 10_000});
   const page = await context.newPage();
   await page.goto(new URL("options.html", worker.url()).href);
-  await page.getByText("GmailPGP Host 0.1.1", {exact: false}).waitFor({timeout: 10_000});
+  await page.getByText("GmailPGP Host 0.1.2", {exact: false}).waitFor({timeout: 10_000});
   await page.getByText("Import public keys", {exact: true}).click();
   await page.locator("#importFile").setInputFiles({
     name: "fixture.asc", mimeType: "application/pgp-keys", buffer: Buffer.from(armor),
@@ -92,12 +92,15 @@ try {
   const gmail = await context.newPage();
   const gmailId = await worker.evaluate(async ids => (await chrome.tabs.query({})).find(tab => !ids.includes(tab.id)).id, otherTabs);
   const address = "https://mail.google.com/mail/u/0/";
+  let nativeDraftId = "native-compose-fixture";
+  let nativeDraftContent = "";
   await context.route(address, route => route.fulfill({contentType: "text/html; charset=utf-8", body: `
     <!doctype html>
     <a href="https://accounts.google.com/SignOutOptions" aria-label="protected@example.invalid">Account</a>
     <div role="dialog">
+      <input type="hidden" name="draft" value="${nativeDraftId}">
       <span email="protected@example.invalid">Recipient</span>
-      <div role="textbox" contenteditable="true"></div>
+      <div role="textbox" contenteditable="true">${nativeDraftContent}</div>
       <div role="toolbar"><button aria-label="Send">Send</button></div>
     </div>
     <script>
@@ -145,6 +148,7 @@ try {
   await Promise.all([canceled.waitForEvent("close"), canceled.getByRole("button", {name: "Discard and close"}).click()]);
   assert.equal(await gmailBody.innerText(), "");
   assert.equal(await gmailSend.isDisabled(), true);
+  gmail.once("dialog", dialog => dialog.accept());
   await encryptToggle.uncheck();
   const protectedTab = await openProtected(() => encryptToggle.check());
   const cleartext = "Private body\n\n" + signature + "\nEdited";
@@ -181,6 +185,7 @@ try {
     const {emailSignatures} = await chrome.storage.local.get("emailSignatures");
     await chrome.storage.local.set({sign: false, encrypt: true, emailSignatures: {...emailSignatures, encryptedMode: "none"}});
   });
+  nativeDraftId = "native-unsigned-fixture";
   await gmail.reload();
   const unsignedEditor = await openProtected();
   assert.equal(await unsignedEditor.locator("#body").inputValue(), "");
@@ -200,6 +205,9 @@ try {
     await chrome.storage.local.set({sign: true, encrypt: false,
       emailSignatures: {...emailSignatures, normal: true, encryptedMode: "public"}});
   });
+  // Finish the verified handoff before creating another draft.
+  await gmailSend.click();
+  nativeDraftId = "native-public-fixture";
   await gmail.reload();
   await gmail.getByRole("checkbox", {name: "Encrypt", exact: true}).waitFor();
   await gmailBody.evaluate((node, signature) => {
@@ -235,6 +243,7 @@ try {
   const transfers = await gmail.evaluate(() => window.inputs);
   assert.ok(transfers.every(value => !value.includes("Updated confidential text") && !value.includes("Written in Gmail first")));
   assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  await gmailSend.click();
   await worker.evaluate(async () => chrome.storage.local.set({presentation: "sidebar"}));
   const sidebarSource = await context.newPage();
   const sidebarAddress = address + "?sidebar-fixture=1";
@@ -242,6 +251,7 @@ try {
     <div class="adn"><span class="gD" email="protected@example.invalid">Sender</span><pre class="a3s">${ciphertext}</pre></div>
     <a href="https://accounts.google.com/SignOutOptions" aria-label="protected@example.invalid">Account</a>
     <div role="dialog">
+      <input type="hidden" name="draft" value="native-sidebar-fixture">
       <span email="protected@example.invalid">Recipient</span>
       <div role="textbox" contenteditable="true">Sidebar private draft fixture</div>
       <div role="toolbar"><button aria-label="Send">Send</button></div>
@@ -272,13 +282,35 @@ try {
   assert.ok(!(await sidebarSource.locator("body").innerText()).includes("Sidebar private draft fixture"));
   await sidebarSource.close();
   await awaitSurface("editor", 0);
-  // Reload the extension while the verified encrypted draft is still open.
+  const savedGuards = await worker.evaluate(async () => Object.entries(await chrome.storage.local.get(null))
+    .filter(([key]) => key.startsWith("encryptedDraft:")).map(([, value]) => value));
+  assert.ok(savedGuards.some(guard => guard.id === "native-public-fixture"));
+  assert.ok(savedGuards.every(guard => Object.keys(guard).sort().join(",") === "id,pending"));
+  // The new Gmail document has no old content-script state or ticket.
+  nativeDraftContent = "Restored confidential text";
+  await gmail.reload();
+  await gmail.getByRole("checkbox", {name: "Encrypt", exact: true}).waitFor();
+  assert.equal(await encryptToggle.isChecked(), true);
+  gmail.once("dialog", dialog => dialog.dismiss());
+  await gmailSend.click();
+  assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  assert.equal(await gmailBody.innerText(), nativeDraftContent);
+  gmail.once("dialog", dialog => dialog.dismiss());
+  await encryptToggle.click();
+  assert.equal(await encryptToggle.isChecked(), true);
+  gmail.once("dialog", dialog => dialog.accept());
+  await encryptToggle.uncheck();
+  await gmail.waitForFunction(() => !document.querySelector(".gmailpgp-compose label:last-child input").disabled);
+  assert.equal(await encryptToggle.isChecked(), false);
+  assert.equal(await gmailBody.innerText(), nativeDraftContent);
+  // Reload the extension with a Gmail draft still open.
   const workerClosed = once(worker, "close", {signal: AbortSignal.timeout(10000)});
   await worker.evaluate(() => { chrome.runtime.reload(); }).catch(() => {});
   await workerClosed;
   await gmailSend.click();
   await gmail.getByText("[send/extension_reloaded]", {exact: false}).waitFor();
   assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+
   console.log("Chromium Native Messaging, public key import and protected handoff passed");
 } finally {
   try {

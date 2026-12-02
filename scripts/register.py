@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -91,11 +91,18 @@ def main():
     if host.is_symlink() or (host.exists() and previous_registration is None):
         raise ValueError()
     if args.action == "install":
-        version = subprocess.run(["gpg", "--no-options", "--version"], capture_output=True,
-                                 check=True, timeout=5).stdout
-        match = re.match(rb"gpg \(GnuPG\) (2)\.(\d+)\.(\d+)", version)
-        if not match or tuple(map(int, match.groups())) < (2, 4, 0):
-            parser.error("GnuPG 2.4 or newer (2.x) is required.")
+        policy = runpy.run_path(str(ROOT / "native-host/host.py"))
+        try:
+            policy["checked_gpg"]()
+        except policy["Failure"] as error:
+            language = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG", "")
+            message = (
+                "Installiere ein gepflegtes GnuPG-Paket mit nachgewiesenem Sicherheitsstand. "
+                "Siehe docs/GNUPG-SECURITY.md."
+                if language.lower().startswith("de") else
+                "Install a maintained GnuPG package with verified security fixes. See docs/GNUPG-SECURITY.md."
+            )
+            parser.error(f"{message} [{error}]")
         atomic_write(registration, encode(config))
         atomic_write(host, (ROOT / "native-host/host.py").read_bytes(), 0o700)
         for path, manifest in manifests.items():

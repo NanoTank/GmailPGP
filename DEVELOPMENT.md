@@ -70,3 +70,7 @@ Die Alternative zu `execCommand` besteht aus Textknoten und `br`-Elementen mit a
 Der Klartextversand mit Signatur wurde in echtem Gmail unter Chrome auf Linux mit KDE Wayland und vier Monitoren bestätigt. Die tatsächlich zugestellte E-Mail wurde heruntergeladen und ihr MIME-Klartextteil extrahiert. Eine unabhängige Prüfung dieses Teils mit GnuPG bestätigte eine gültige Ed25519-Signatur.
 
 GmailPGP prüfte die eingehende Signatur automatisch. Bei abweichender Absenderidentität zeigte GmailPGP die erwartete Warnung an.
+
+## Zweisprachige Installationsanleitungen
+
+Bei jeder Versionsänderung `README.md` und `README-DE.md` im selben Änderungsstand aktualisieren. Vergleiche beide Anleitungen mit `scripts/build.py`, den erzeugten Archivnamen, den Mindestversionen und Installationsbefehlen sowie der tatsächlich erforderlichen Host-Version. Prüfe auch die Schritte für Neuinstallation, Aktualisierung und Deinstallation und die Hinweise zur Seitenleiste und zum separaten Tab. Die deutsche Anleitung soll für eine eigenständige Linux-Neuinstallation ausreichen.

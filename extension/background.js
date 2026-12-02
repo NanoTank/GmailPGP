@@ -127,7 +127,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       return {ok: false, error: "browser_error"};
     }
   }
-  const native = request => {
+  const nativeRequest = request => {
     if (active >= 8) return Promise.resolve({ok: false, error: "busy"});
     return new Promise(resolve => {
       const port = api.runtime.connectNative("com.nanotank.gmailpgp");
@@ -155,6 +155,14 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       }
     });
   };
+  async function native(request) {
+    const status = await nativeRequest({op: "get_status"});
+    if (!status?.ok) return status;
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(status.host ?? "");
+    const [major, minor, patch] = match?.slice(1).map(Number) ?? [0, 0, 0];
+    if (!major && (minor < 1 || (minor === 1 && patch < 2))) return {ok: false, error: "host_security_update"};
+    return request.op === "get_status" ? status : nativeRequest(request);
+  }
   const supported = new Set(["get_status", "list_secret_keys", "list_public_keys", "export_public_key", "preview_public_key", "import_public_key"]);
   const gmail = sender => sender.frameId === 0 && sender.tab?.id >= 0 &&
     typeof sender.url === "string" && sender.url.startsWith("https://mail.google.com/mail/") &&

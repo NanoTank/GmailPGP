@@ -19,7 +19,11 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       fixtureState.refresh = (...args) => fixtureState.refreshes.forEach(listener => listener(...args));
       window.fixtureState = fixtureState;
       window.browser = {
-        storage: {local: {get: async defaults => ({...defaults, enabled: true, ...fixtureState.prefs}), set: async () => {}},
+        storage: {local: {
+          get: async defaults => ({...defaults, enabled: true, ...fixtureState.prefs, ...fixtureState.stored}),
+          set: async values => { fixtureState.stored = {...fixtureState.stored, ...values}; },
+          remove: async keys => { for (const key of keys) delete fixtureState.stored[key]; },
+        },
           onChanged: {addListener(listener) { fixtureState.refreshes.push(listener); }}},
         i18n: {getUILanguage: () => "en"},
         runtime: {id: "fixture", onMessage: {addListener(handler) { (fixtureState.listeners ??= []).push(handler);
@@ -181,6 +185,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await page.evaluate(() => {
       const replacement = document.querySelector("#compose").cloneNode(true);
       replacement.id = "reply";
+      replacement.querySelector('[name="draft_id"]').value = "fixture-reply";
       replacement.querySelector(".gmailpgp-compose").remove();
       replacement.querySelector(".gmailpgp-status-row").remove();
       replacement.querySelector("[role=textbox]").textContent = "Reply";
@@ -254,13 +259,11 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await reply.getByText("Write the message in the protected editor.").waitFor();
     await reply.getByRole("textbox", {name: "Message Body", exact: true}).pressSequentially("secret");
     assert.equal(await reply.getByRole("textbox", {name: "Message Body", exact: true}).innerText(), "");
-    const deliver = (op, text) => page.evaluate(({op, text}) => {
+    const deliver = (op, text) => page.evaluate(({op, text}) => new Promise(resolve => {
       const session = window.fixtureState.calls.findLast(message => message.op === "open_editor");
-      let reply;
       window.fixtureState.listener({op, ticket: session.ticket, text, publicSignature: op === "sealed" ? session.publicSignature : ""},
-        {id: "fixture"}, value => { reply = value; });
-      return {session, reply};
-    }, {op, text});
+        {id: "fixture"}, reply => resolve({session, reply}));
+    }), {op, text});
     assert.equal((await deliver("claim_editor")).reply.ok, true);
     await reply.evaluate(root => {
       const sender = root.querySelector("button[aria-label^=Send]");
@@ -326,6 +329,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await page.evaluate(() => {
       const replacement = document.querySelector("#compose").cloneNode(true);
       replacement.id = "rich";
+      replacement.querySelector('[name="draft_id"]').value = "fixture-rich";
       replacement.querySelector(".gmailpgp-compose").remove();
       replacement.querySelector(".gmailpgp-status-row").remove();
       const body = replacement.querySelector("[role=textbox]");
@@ -483,6 +487,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     assert.equal(await switchBody.innerText(), "");
     assert.equal((await deliver("validate_editor")).reply.ok, true);
     assert.equal((await deliver("editor_canceled")).reply.ok, true);
+    page.once("dialog", dialog => dialog.accept());
     await encryptToggle.uncheck();
     assert.equal(await switchBody.innerText(), "");
 

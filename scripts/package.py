@@ -28,7 +28,7 @@ def package(destination):
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
                     archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-    for name in ("README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md", "DEVELOPMENT.md",
+    for name in ("README.md", "README-DE.md", "LICENSE", "SECURITY.md", "CHANGELOG.md", "DEVELOPMENT.md",
                  "native-host/host.py", "extension/chromium-key.txt", "scripts/register.py",
                  "scripts/install.sh", "scripts/uninstall.sh"):
         mode = 0o755 if name.endswith(".sh") or name == "native-host/host.py" else 0o644

@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 0.1.6 practical acceptance
+
+The user accepted automatic signing, encryption and decryption, combined signing and encryption, personal signatures, editing transferred Gmail drafts, and both protected sidebar views in live Gmail on Google Chrome, Linux, KDE Plasma and Wayland. The acceptance applies to commit `53573b0`. See the [German security and acceptance report](SECURITY-REVIEW-0.1.6-DE.md) for the audited scope, dependencies, findings and proposed corrections.
+
 ## 0.1.6 sidebar regression coverage
 
 The router tests exercise native sidebar launch, tab fallback, authenticated panel binding, rejection of mismatched tokens and tabs, revocation on source navigation, and the shared ciphertext handoff. Chromium and Firefox fixtures exercise multiple sidebar editors and clear the viewer on tab switches. The installed Chromium test opens both the native Side Panel and the tab fallback, checks message revocation and draft clearing in the panel, and retains real Native Messaging, GnuPG and extension reload coverage. Repeat desktop acceptance in Chrome, Firefox and Brave for browser-controlled sidebar placement and gesture availability.

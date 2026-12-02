@@ -11,6 +11,10 @@
   const tracked = new Set();
   const handledSignatures = new Set();
   const pending = new Set();
+  const GUARD_PREFIX = "encryptedDraft:";
+  const guards = new Map();
+  const localGuards = new Map();
+  let guardsReady = false;
   let prefs = null;
   let storageFailed = false;
   let scheduled = false;
@@ -29,6 +33,64 @@
   const defaultSign = () => prefs?.remember ? prefs.lastSign : prefs?.sign;
   const defaultProtection = () => !!prefs?.enabled && (defaultEncrypt() || defaultSign());
   const enabled = state => state?.busy || state?.sent || state?.route || state?.sealed || (!!prefs?.enabled && (state?.sign || state?.encrypt));
+  function guardId(root) {
+    const ids = [...new Set([...root.querySelectorAll('input[type="hidden"][name="draft" i], input[type="hidden"][name="draftid" i], input[type="hidden"][name="draft_id" i]')]
+      .filter(node => node.closest(ROOT) === root).map(node => node.value).filter(Boolean))];
+    return ids.length === 1 && /^[a-z0-9._:#-]{1,160}$/i.test(ids[0]) ? ids[0] : "";
+  }
+  function matchingGuards(root) {
+    const id = root && guardId(root);
+    return [...guards].filter(([key, guard]) => {
+      if (!root || (id && guard.id === id)) return true;
+      const owner = localGuards.get(key)?.deref();
+      if (owner?.isConnected && owner !== root) return false;
+      return guard.pending || !guard.id || !id;
+    }).map(([key]) => key);
+  }
+  const validGuard = guard => typeof guard?.id === "string" && typeof guard.pending === "boolean";
+  function rememberProtection(root, state) {
+    if (state.guardWrite) return state.guardWrite;
+    const id = guardId(root);
+    const existing = id && matchingGuards(root).find(key => guards.get(key)?.id === id);
+    const key = state.guardKey ?? (existing || GUARD_PREFIX + crypto.randomUUID());
+    state.guardKey = key;
+    const guard = {id, pending: true};
+    guards.set(key, guard);
+    localGuards.set(key, new WeakRef(root));
+    state.guardWrite = call(api.storage.local, "set", {[key]: guard}).then(() => true, () => {
+      state.guardWrite = null;
+      handoffFailure(state, "prepare", "draft_protection_unavailable");
+      return false;
+    });
+    return state.guardWrite;
+  }
+  async function releaseProtection(root, state) {
+    const keys = new Set(matchingGuards(root));
+    if (state.guardKey) keys.add(state.guardKey);
+    if (!keys.size) return true;
+    const id = guardId(root);
+    const ambiguous = !id || [...keys].some(key => guards.get(key)?.id !== id);
+    const message = ambiguous
+      ? t("Remove the encryption requirement? This also releases encryption requirements GmailPGP cannot associate with an individual draft.",
+        "Verschlüsselungspflicht aufheben? Dies hebt auch Verschlüsselungspflichten auf, die GmailPGP keinem einzelnen Entwurf zuordnen kann.")
+      : t("Remove the encryption requirement for this draft? It may be sent without encryption afterwards.",
+        "Verschlüsselungspflicht für diesen Entwurf aufheben? Danach kann er unverschlüsselt versendet werden.");
+    if (!window.confirm(message)) return false;
+    await state.guardWrite;
+    try {
+      await call(api.storage.local, "remove", [...keys]);
+      for (const key of keys) {
+        guards.delete(key);
+        localGuards.delete(key);
+      }
+      state.guardKey = null;
+      state.guardWrite = null;
+      return true;
+    } catch {
+      handoffFailure(state, "prepare", "draft_protection_unavailable");
+      return false;
+    }
+  }
   function status(state, message, reports = []) {
     if (!state) return;
     state.message = message;
@@ -208,7 +270,8 @@
     }, 31 * 60_000);
   }
   async function openEditor(root, state) {
-    if (state.opening || state.ticket || state.sealed) return;
+    if (state.opening || state.ticket || state.sealed || !guardsReady) return;
+    void rememberProtection(root, state);
     const pair = compose(root);
     if (!pair) {
       showEncryptionIssue(state, composeParts(root).bodies.length === 1 ? "send_ambiguous" : "body_ambiguous");
@@ -321,8 +384,12 @@
       const state = states.get(root);
       if (state.ticket !== message.ticket) continue;
       if (message.op === "claim_editor") {
-        respond(claimDraft(root, state));
-        return false;
+        Promise.resolve(state.guardWrite).then(saved => {
+          if (!saved) respond(handoffFailure(state, "claim", "draft_protection_unavailable"));
+          else if (state.ticket === message.ticket) respond(claimDraft(root, state));
+          else respond({ok: false, phase: "claim", error: "draft_ticket_missing"});
+        });
+        return true;
       }
       if (message.op === "editor_canceled") {
         if (state.readyToSend) {
@@ -448,7 +515,7 @@
     labelNode.append(toggle, document.createTextNode(t(" Sign", " Signieren")));
     const encryptToggle = make("input");
     encryptToggle.type = "checkbox";
-    encryptToggle.checked = previous?.encrypt ?? defaultEncrypt();
+    encryptToggle.checked = !!(previous?.encrypt || matchingGuards(root).length || (!previous && defaultEncrypt()));
     const encryptLabel = make("label");
     encryptLabel.append(encryptToggle, document.createTextNode(t(" Encrypt", " Verschlüsseln")));
     const hint = make("span");
@@ -466,6 +533,8 @@
       ticket: "", route: null, sealed: "", busy: false,
       sent: previous?.sent ?? false, replaying: false, opening: false,
       publicSignature: "",
+      guardKey: previous?.guardKey,
+      guardWrite: previous?.guardWrite,
       signature: previous?.signature ?? {account: account(), attempted: false}};
     ui.append(labelNode, encryptLabel);
     states.set(root, state);
@@ -486,10 +555,19 @@
           status(state, t("Could not save your selection.", "Die Auswahl konnte nicht gespeichert werden.")));
       }
     });
-    encryptToggle.addEventListener("change", event => {
+    encryptToggle.addEventListener("change", async event => {
       if (!event.isTrusted || state.busy || state.sent || state.sealed || (state.ticket && !state.route?.original)) {
         encryptToggle.checked = state.encrypt;
         return;
+      }
+      if (!encryptToggle.checked && (state.guardKey || matchingGuards(root).length)) {
+        encryptToggle.disabled = true;
+        const released = await releaseProtection(root, state);
+        encryptToggle.disabled = false;
+        if (!released) {
+          encryptToggle.checked = state.encrypt;
+          return;
+        }
       }
       state.statusRow.querySelector(".gmailpgp-conversion")?.remove();
       state.encrypt = encryptToggle.checked;
@@ -723,6 +801,12 @@
         check();
         if (state.button !== button) throw new Error("send_ambiguous");
       });
+      const id = guardId(root);
+      if (id && state.guardKey) {
+        const guard = {id, pending: false};
+        // Keep the draft-specific requirement. Only drop the conservative pending scope.
+        void call(api.storage.local, "set", {[state.guardKey]: guard}).catch(() => {});
+      }
     } catch (failure) {
       handoffFailure(state, "send", failure.message);
     }
@@ -929,7 +1013,7 @@
     if (!isSend(target) && !alternative) return;
     if (root && !states.get(root) && prefs?.enabled) synchronize(root);
     const state = root && states.get(root);
-    if (!PGP.contextAvailable() && (enabled(state) || defaultProtection() || !prefs ||
+    if (!PGP.contextAvailable() && (matchingGuards(root).length || enabled(state) || defaultProtection() || !prefs ||
         (!root && [...tracked].some(editor => editor.isConnected && enabled(states.get(editor)))))) {
       block(event);
       if (state?.replaying) {
@@ -950,9 +1034,20 @@
       }
       return;
     }
-    if (!prefs) {
+    if (!prefs || !guardsReady) {
       block(event);
       if (storageFailed) window.alert(t("GmailPGP could not read settings. Reload Gmail.", "GmailPGP konnte die Einstellungen nicht lesen. Gmail neu laden."));
+      return;
+    }
+    const guarded = matchingGuards(root).length > 0;
+    if (guarded && !state?.encrypt) {
+      block(event);
+      if (state && prefs.enabled) {
+        state.encrypt = state.encryptToggle.checked = true;
+        handoffFailure(state, "send", "draft_protection_required");
+      } else if (event.isTrusted) {
+        window.alert(PGP.encryptionDiagnostic(prefs.language, "send", "draft_protection_required"));
+      }
       return;
     }
     const missingEditor = !state && root && defaultProtection();
@@ -1000,7 +1095,7 @@
     if (event.key !== "Enter" || (!event.ctrlKey && !event.metaKey)) return;
     const root = event.target instanceof Element ? event.target.closest(ROOT) : null;
     const state = root && states.get(root);
-    const blocked = enabled(state) || (!state && defaultProtection()) ||
+    const blocked = !guardsReady || matchingGuards(root).length || enabled(state) || (!state && defaultProtection()) ||
       (!root && [...tracked].some(editor => editor.isConnected && enabled(states.get(editor)))) || !prefs;
     if (!blocked) return;
     block(event);
@@ -1017,8 +1112,26 @@
     prefs = result;
     for (const root of document.querySelectorAll(ROOT)) queue(root);
   }, () => { storageFailed = true; });
+  const pendingGuardChanges = new Map();
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && Object.keys(changes).some(key => key in PGP.defaults)) void refresh();
+    if (area !== "local") return;
+    for (const [key, change] of Object.entries(changes)) {
+      if (!key.startsWith(GUARD_PREFIX)) continue;
+      if (!guardsReady) pendingGuardChanges.set(key, change.newValue);
+      if (validGuard(change.newValue)) guards.set(key, change.newValue);
+      else if (change.newValue === undefined) guards.delete(key);
+      else guards.set(key, {id: "", pending: true});
+    }
+    if (Object.keys(changes).some(key => key in PGP.defaults)) void refresh();
   });
-  void refresh();
+  call(api.storage.local, "get", null).then(values => {
+    for (const [key, value] of Object.entries(values)) {
+      if (key.startsWith(GUARD_PREFIX) && !pendingGuardChanges.has(key)) {
+        guards.set(key, validGuard(value) ? value : {id: "", pending: true});
+      }
+    }
+    guardsReady = true;
+    pendingGuardChanges.clear();
+    void refresh();
+  }, () => { storageFailed = true; });
 })();

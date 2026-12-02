@@ -52,6 +52,7 @@ class PackageTest(unittest.TestCase):
                         self.assertIn(name, names)
                     self.assertNotIn("chromium-key.txt", names)
             with tarfile.open(folder / "first" / packages[2]) as linux:
+                self.assertIn(prefix + "/README-DE.md", linux.getnames())
                 for script in ("install.sh", "uninstall.sh"):
                     self.assertEqual(linux.getmember(prefix + "/scripts/" + script).mode, 0o755)
                 for member in linux:

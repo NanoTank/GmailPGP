@@ -3,19 +3,23 @@
 import base64
 import binascii
 import ctypes
+from functools import lru_cache
+import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import selectors
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
 import time
 
 NAME = "com.nanotank.gmailpgp"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 GECKO = "gmailpgp@nanotank.github.io"
 LIMIT = 1_000_000
 TEXT = 120_000
@@ -61,9 +65,98 @@ def validate(request):
     return op
 
 
-def run(args, data=b"", timeout=90):
+# CVE-2025-68973. These are distribution-specific source-package floors.
+BACKPORTS = {
+    ("ubuntu", "noble"): "2.4.4-2ubuntu17.4",
+    ("ubuntu", "questing"): "2.4.8-2ubuntu2.1",
+    ("ubuntu", "resolute"): "2.4.8-4ubuntu2",
+    ("debian", "trixie"): "2.4.7-21+deb13u1",
+    ("debian", "forky"): "2.4.8-5",
+    ("debian", "sid"): "2.4.8-5",
+}
+
+
+def trusted_program(path):
+    path = Path(path).resolve(strict=True)
+    for entry in (path, *path.parents):
+        info = entry.stat()
+        require(info.st_uid == 0 and not info.st_mode & 0o022, "gpg_unverified")
+    require(stat.S_ISREG(path.stat().st_mode), "gpg_unverified")
+    return str(path)
+
+
+def system_query(*args):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
+                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+
+
+def distribution():
+    values = {}
+    for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key in {"ID", "VERSION_CODENAME"}:
+            values[key] = value.strip("\"'")
+    return values.get("ID"), values.get("VERSION_CODENAME")
+
+
+def packaged_gpg_version(binary):
+    require(binary == "/usr/bin/gpg", "gpg_unverified")
+    query = "/usr/bin/dpkg-query"
+    owner = system_query(query, "--search", binary)
+    match = re.fullmatch(rb"(gpg(?::[a-z0-9-]+)?): /usr/bin/gpg\n", owner.stdout)
+    require(owner.returncode == 0 and match, "gpg_unverified")
+    package = match[1].decode("ascii")
+    info = system_query(query, "--show", "--showformat=${db:Status-Status}\t${source:Package}\t${Version}", package)
+    fields = info.stdout.decode("ascii").split("\t")
+    require(info.returncode == 0 and len(fields) == 3 and fields[:2] == ["installed", "gnupg2"] and fields[2],
+            "gpg_unverified")
+    checksums = system_query(query, "--control-show", package, "md5sums")
+    expected = re.search(rb"(?m)^([a-f0-9]{32})[ \t]+usr/bin/gpg$", checksums.stdout)
+    require(checksums.returncode == 0 and expected, "gpg_unverified")
+    # dpkg's local package integrity metadata is MD5. This is not a network trust check.
+    actual = hashlib.md5(Path(binary).read_bytes(), usedforsecurity=False).hexdigest().encode("ascii")
+    require(actual == expected[1], "gpg_unverified")
+
+    return fields[2]
+
+
+def checked_backport(binary, version=None):
+    minimum = BACKPORTS.get(distribution())
+    require(minimum, "gpg_unverified")
+    if version is None:
+        version = packaged_gpg_version(binary)
+    comparison = system_query("/usr/bin/dpkg", "--compare-versions", version, "ge", minimum)
+    require(comparison.returncode != 1, "gpg_security_update")
+    require(comparison.returncode == 0, "gpg_unverified")
+
+@lru_cache(maxsize=1)
+def checked_binary(binary):
+    package_version = packaged_gpg_version(binary) if binary == "/usr/bin/gpg" and distribution()[0] in {"debian", "ubuntu"} else None
+    response = system_query(binary, "--no-options", "--version")
+    first = response.stdout.splitlines()[:1]
+    match = re.fullmatch(rb"gpg \(GnuPG\) (2)\.(\d+)\.(\d+)", first[0]) if first else None
+    require(response.returncode == 0 and match, "gpg_unverified")
+    version = tuple(map(int, match.groups()))
+    require(version >= (2, 4, 0), "gpg_version")
+    if version[:2] == (2, 4) and version < (2, 4, 9):
+        checked_backport(binary, package_version)
+    if version[:2] == (2, 5):
+        # 2.5.14 fixes the armor parser. 2.5.17 also fixes agent advisory T8044.
+        require(version >= (2, 5, 17), "gpg_security_update")
+    return binary, ".".join(map(str, version))
+
+
+def checked_gpg():
     binary = shutil.which("gpg")
     require(binary, "gpg_missing")
+    try:
+        return checked_binary(trusted_program(binary))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Failure("gpg_unverified") from None
+
+
+def run(args, data=b"", timeout=90):
+    binary, _ = checked_gpg()
     status_read, status_write = os.pipe()
     parent = os.getpid()
     prctl = ctypes.CDLL(None, use_errno=True).prctl
@@ -308,10 +401,8 @@ def default_signer():
 def dispatch(request):
     op = validate(request)
     if op == "get_status":
-        rc, output, _ = run(["--version"])
-        version = re.match(r"gpg \(GnuPG\) (2)\.(\d+)\.(\d+)", output)
-        require(rc == 0 and version and tuple(map(int, version.groups())) >= (2, 4, 0), "gpg_version")
-        return {"host": VERSION, "gpg": ".".join(version.groups())}
+        _, version = checked_gpg()
+        return {"host": VERSION, "gpg": version}
     if op.startswith("list_"):
         result = {"keys": keys(op == "list_secret_keys")}
         if op == "list_secret_keys":
@@ -329,6 +420,8 @@ def dispatch(request):
         message = message.replace("\r\n", "\n")
     data = message.encode("utf-8")
     if op == "verify":
+        # Exclude form feeds from clearsign input and use only GnuPG's covered text.
+        require("\f" not in message, "invalid_armor")
         markers = re.findall(r"(?m)^-----[A-Z ]+-----$", message)
         require(message.startswith("-----BEGIN PGP SIGNED MESSAGE-----\n") and
                 message.rstrip("\n").endswith("\n-----END PGP SIGNATURE-----") and

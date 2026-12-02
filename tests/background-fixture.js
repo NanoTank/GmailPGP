@@ -36,6 +36,7 @@ const browser = {
           fixture.native.push(input);
           Promise.resolve().then(() => {
             if (fixture.broken) return disconnect();
+            if (input.op === "get_status") return receive({ok: true, host: fixture.hostVersion ?? "0.1.2"});
             receive({ok: true, text: input.op === "decrypt" ? "isolated plaintext" : ["encrypt", "sign_and_encrypt"].includes(input.op) ? armor : "native result"});
           });
         },

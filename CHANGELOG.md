@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.7 experimental
+
+- Keep an encryption requirement for protected drafts across Gmail and extension reloads through minimal local draft identifiers and status markers.
+- Require explicit confirmation before releasing saved encryption protection.
+- Native Messaging Host 0.1.2 checks the actual GnuPG executable and the applicable security version or verified Debian/Ubuntu backport.
+- Include the German installation guide in the Linux package.
+
 ## 0.1.6 experimental
 
 - Prefer the native browser sidebar for the protected editor and message viewer. Keep separate extension tabs as a configurable fallback.
