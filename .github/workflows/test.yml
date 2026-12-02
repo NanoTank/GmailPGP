@@ -20,11 +20,48 @@ jobs:
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse --show-object-format)" = sha256
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Native host and packaging
         run: python3 -m unittest discover -s tests -v
+      - name: Diagnose runner GnuPG installation
+        if: ${{ !cancelled() }}
+        env:
+          LC_ALL: C
+        run: |
+          resolved=$(realpath -e "$(command -v gpg)" 2>/dev/null) || resolved=
+          if [[ "$resolved" != /usr/bin/gpg ]]; then
+            echo "::warning::GnuPG is missing or resolves outside the expected system path"
+            exit 0
+          fi
+          printf 'GnuPG executable: %s\n' "$resolved"
+          stat -c '%n mode=%a uid=%u gid=%g' / /usr /usr/bin /usr/bin/gpg
+          if version=$(timeout 30s /usr/bin/gpg --no-options --version 2>/dev/null) &&
+             [[ "${version%%$'\n'*}" =~ ^gpg\ \(GnuPG\)\ [0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf '%s\n' "${version%%$'\n'*}"
+          else
+            echo "::warning::GnuPG version probe failed"
+          fi
+          TIMEFORMAT='Package owner lookup: %3R seconds'
+          if time owner=$(timeout 30s /usr/bin/dpkg-query --search /usr/bin/gpg 2>/dev/null) &&
+             [[ "$owner" =~ ^gpg(:[a-z0-9-]+)?:\ /usr/bin/gpg$ ]]; then
+            printf 'Package owner: %s\n' "${owner%: /usr/bin/gpg}"
+          else
+            echo "::warning::GnuPG package owner lookup failed"
+          fi
+          if package=$(timeout 30s /usr/bin/dpkg-query -W -f='${Version}' gpg 2>/dev/null) &&
+             [[ "$package" =~ ^[0-9][0-9a-zA-Z.+:~_-]*$ ]]; then
+            printf 'Installed gpg package version: %s\n' "$package"
+          else
+            echo "::warning::GnuPG package version probe failed"
+          fi
+          if integrity=$(timeout 30s /usr/bin/dpkg --verify gpg 2>/dev/null) && [[ -z "$integrity" ]]; then
+            echo "GnuPG package integrity: dpkg reported no differences"
+          else
+            echo "::warning::GnuPG package integrity check reported differences or failed"
+          fi
       - name: Check JavaScript syntax
         run: for source in extension/*.js tests/*.js tests/*.mjs; do node --check "$source" || exit; done
       - name: JavaScript regression assertions

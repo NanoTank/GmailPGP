@@ -23,6 +23,7 @@ VERSION = "0.1.2"
 GECKO = "gmailpgp@nanotank.github.io"
 LIMIT = 1_000_000
 TEXT = 120_000
+SYSTEM_QUERY_TIMEOUT = 30
 FPR = re.compile(r"(?:[A-F0-9]{40}|[A-F0-9]{64})\Z")
 SCHEMAS = {
     "get_status": (), "list_public_keys": (), "list_secret_keys": (),
@@ -34,12 +35,18 @@ SCHEMAS = {
 
 
 class Failure(Exception):
-    pass
+    def __init__(self, code, detail=None):
+        super().__init__(code)
+        self.detail = detail
+
+    def __str__(self):
+        code = super().__str__()
+        return f"{code} ({self.detail})" if self.detail else code
 
 
-def require(condition, code="invalid_request"):
+def require(condition, code="invalid_request", detail=None):
     if not condition:
-        raise Failure(code)
+        raise Failure(code, detail)
 
 
 def unique_pairs(items):
@@ -80,14 +87,19 @@ def trusted_program(path):
     path = Path(path).resolve(strict=True)
     for entry in (path, *path.parents):
         info = entry.stat()
-        require(info.st_uid == 0 and not info.st_mode & 0o022, "gpg_unverified")
-    require(stat.S_ISREG(path.stat().st_mode), "gpg_unverified")
+        require(info.st_uid == 0 and not info.st_mode & 0o022, "gpg_unverified", "unsafe_permissions")
+    require(stat.S_ISREG(path.stat().st_mode), "gpg_unverified", "not_regular_file")
     return str(path)
 
 
-def system_query(*args):
-    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=5,
-                          env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+def system_query(check, *args):
+    try:
+        return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=SYSTEM_QUERY_TIMEOUT, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+    except subprocess.TimeoutExpired:
+        raise Failure("gpg_unverified", f"{check}_timeout") from None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Failure("gpg_unverified", f"{check}_execution_error") from None
 
 
 def distribution():
@@ -100,42 +112,44 @@ def distribution():
 
 
 def packaged_gpg_version(binary):
-    require(binary == "/usr/bin/gpg", "gpg_unverified")
+    require(binary == "/usr/bin/gpg", "gpg_unverified", "unexpected_package_path")
     query = "/usr/bin/dpkg-query"
-    owner = system_query(query, "--search", binary)
+    owner = system_query("package_owner", query, "--search", binary)
     match = re.fullmatch(rb"(gpg(?::[a-z0-9-]+)?): /usr/bin/gpg\n", owner.stdout)
-    require(owner.returncode == 0 and match, "gpg_unverified")
+    require(owner.returncode == 0 and match, "gpg_unverified", "package_owner_invalid")
     package = match[1].decode("ascii")
-    info = system_query(query, "--show", "--showformat=${db:Status-Status}\t${source:Package}\t${Version}", package)
-    fields = info.stdout.decode("ascii").split("\t")
-    require(info.returncode == 0 and len(fields) == 3 and fields[:2] == ["installed", "gnupg2"] and fields[2],
-            "gpg_unverified")
-    checksums = system_query(query, "--control-show", package, "md5sums")
+    info = system_query("package_metadata", query, "--show",
+                        "--showformat=${db:Status-Status}\t${source:Package}\t${Version}", package)
+    fields = info.stdout.split(b"\t")
+    require(info.returncode == 0 and len(fields) == 3 and fields[:2] == [b"installed", b"gnupg2"]
+            and fields[2] and fields[2].isascii(), "gpg_unverified", "package_metadata_invalid")
+    checksums = system_query("package_checksum", query, "--control-show", package, "md5sums")
     expected = re.search(rb"(?m)^([a-f0-9]{32})[ \t]+usr/bin/gpg$", checksums.stdout)
-    require(checksums.returncode == 0 and expected, "gpg_unverified")
+    require(checksums.returncode == 0 and expected, "gpg_unverified", "package_checksum_missing")
     # dpkg's local package integrity metadata is MD5. This is not a network trust check.
     actual = hashlib.md5(Path(binary).read_bytes(), usedforsecurity=False).hexdigest().encode("ascii")
-    require(actual == expected[1], "gpg_unverified")
+    require(actual == expected[1], "gpg_unverified", "package_checksum_mismatch")
 
-    return fields[2]
+    return fields[2].decode("ascii")
 
 
 def checked_backport(binary, version=None):
     minimum = BACKPORTS.get(distribution())
-    require(minimum, "gpg_unverified")
+    require(minimum, "gpg_unverified", "backport_distribution_unknown")
     if version is None:
         version = packaged_gpg_version(binary)
-    comparison = system_query("/usr/bin/dpkg", "--compare-versions", version, "ge", minimum)
+    comparison = system_query("package_version_comparison", "/usr/bin/dpkg", "--compare-versions",
+                              version, "ge", minimum)
     require(comparison.returncode != 1, "gpg_security_update")
-    require(comparison.returncode == 0, "gpg_unverified")
+    require(comparison.returncode == 0, "gpg_unverified", "package_version_comparison_failed")
 
 @lru_cache(maxsize=1)
 def checked_binary(binary):
     package_version = packaged_gpg_version(binary) if binary == "/usr/bin/gpg" and distribution()[0] in {"debian", "ubuntu"} else None
-    response = system_query(binary, "--no-options", "--version")
+    response = system_query("gpg_version", binary, "--no-options", "--version")
     first = response.stdout.splitlines()[:1]
     match = re.fullmatch(rb"gpg \(GnuPG\) (2)\.(\d+)\.(\d+)", first[0]) if first else None
-    require(response.returncode == 0 and match, "gpg_unverified")
+    require(response.returncode == 0 and match, "gpg_unverified", "gpg_version_invalid")
     version = tuple(map(int, match.groups()))
     require(version >= (2, 4, 0), "gpg_version")
     if version[:2] == (2, 4) and version < (2, 4, 9):
@@ -151,8 +165,10 @@ def checked_gpg():
     require(binary, "gpg_missing")
     try:
         return checked_binary(trusted_program(binary))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise Failure("gpg_unverified") from None
+    except (OSError, RuntimeError):
+        raise Failure("gpg_unverified", "validation_io_error") from None
+    except ValueError:
+        raise Failure("gpg_unverified", "validation_data_error") from None
 
 
 def run(args, data=b"", timeout=90):
@@ -509,7 +525,7 @@ def main():
         payload = read_exact(size, deadline)
         response = {"ok": True, **dispatch(json.loads(payload.decode("utf-8"), object_pairs_hook=unique_pairs))}
     except Failure as error:
-        response = {"ok": False, "error": str(error)}
+        response = {"ok": False, "error": error.args[0]}
     except (ValueError, RecursionError, OSError, subprocess.SubprocessError):
         response = {"ok": False, "error": "invalid_or_unavailable"}
     encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")

@@ -179,7 +179,7 @@ class GnuPGPolicyTest(unittest.TestCase):
         binary = "/usr/bin/gpg"
         expected = host.hashlib.md5(Path(binary).read_bytes(), usedforsecurity=False).hexdigest().encode()
         def verify(version, owner=b"gpg: /usr/bin/gpg\n", checksum=expected):
-            def query(*args):
+            def query(check, *args):
                 if args[:2] == ("/usr/bin/dpkg", "--compare-versions"):
                     return subprocess.run(args, capture_output=True, check=False)
                 if args[1] == "--search":
@@ -197,9 +197,9 @@ class GnuPGPolicyTest(unittest.TestCase):
         verify("2.4.8-4ubuntu2")
         with self.assertRaisesRegex(host.Failure, "gpg_security_update"):
             verify("2.4.8-4ubuntu2~test")
-        with self.assertRaisesRegex(host.Failure, "gpg_unverified"):
+        with self.assertRaisesRegex(host.Failure, r"gpg_unverified \(package_owner_invalid\)"):
             verify("2.4.8-4ubuntu3.1", owner=b"other: /usr/bin/gpg\n")
-        with self.assertRaisesRegex(host.Failure, "gpg_unverified"):
+        with self.assertRaisesRegex(host.Failure, r"gpg_unverified \(package_checksum_mismatch\)"):
             verify("2.4.8-4ubuntu3.1", checksum=b"0" * 32)
         with self.assertRaisesRegex(host.Failure, "gpg_unverified"):
             host.checked_backport("/usr/local/bin/gpg")
@@ -220,6 +220,42 @@ class GnuPGPolicyTest(unittest.TestCase):
             with self.assertRaisesRegex(host.Failure, "gpg_unverified"):
                 host.dispatch({"op": "decrypt", "text": "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----"})
             process.assert_not_called()
+
+    def test_system_query_timeout_and_execution_error_fail_closed(self):
+        from unittest.mock import patch
+
+        binary = "/usr/bin/gpg"
+        command = ("/usr/bin/dpkg-query", "--search", binary)
+        errors = (
+            (subprocess.TimeoutExpired(command, 30, output=b"private", stderr=b"private"), "timeout"),
+            (OSError("private"), "execution_error"),
+        )
+        for error, detail in errors:
+            with self.subTest(detail=detail), \
+                    patch.object(host.shutil, "which", return_value=binary), \
+                    patch.object(host, "trusted_program", return_value=binary), \
+                    patch.object(host, "distribution", return_value=("ubuntu", "noble")), \
+                    patch.object(host.subprocess, "run", side_effect=error) as query, \
+                    patch.object(host.subprocess, "Popen") as process:
+                host.checked_binary.cache_clear()
+                with self.assertRaises(host.Failure) as failure:
+                    host.keys()
+                self.assertEqual(failure.exception.args, ("gpg_unverified",))
+                self.assertEqual(str(failure.exception), f"gpg_unverified (package_owner_{detail})")
+                self.assertTrue(failure.exception.__suppress_context__)
+                self.assertEqual(host.checked_binary.cache_info().currsize, 0)
+                query.assert_called_once_with(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                              timeout=30, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+                process.assert_not_called()
+
+    def test_invalid_gpg_version_fails_closed(self):
+        from unittest.mock import patch
+
+        for status, output in ((0, b"private"), (1, b"gpg (GnuPG) 2.4.9\n")):
+            with self.subTest(status=status), patch.object(host, "system_query", return_value=
+                    subprocess.CompletedProcess((), status, output, b"private")):
+                with self.assertRaisesRegex(host.Failure, r"^gpg_unverified \(gpg_version_invalid\)$"):
+                    host.checked_binary.__wrapped__("/opt/gnupg/bin/gpg")
 
 
 class ProtocolTest(unittest.TestCase):
