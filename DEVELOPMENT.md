@@ -1,6 +1,6 @@
 # GmailPGP · Entwicklungsstand
 
-GmailPGP 1.0.0 basiert auf dem in echtem Gmail abgenommenen Entwicklungsstand 0.1.7. Die [Testdokumentation](docs/TESTING.md) nennt die Abnahmeumgebung. Die [Sicherheitsprüfung](docs/SECURITY-REVIEW-0.1.6-DE.md) dokumentiert verbleibende Befunde. Die unabhängige externe Prüfung steht aus. Die folgenden Etappen beschreiben frühere Entwicklungsstände.
+GmailPGP 1.0.1 basiert auf dem in echtem Gmail abgenommenen Entwicklungsstand 0.1.7. Die [Testdokumentation](docs/TESTING.md) nennt die Abnahmeumgebung. Die [Sicherheitsprüfung](docs/SECURITY-REVIEW-0.1.6-DE.md) dokumentiert verbleibende Befunde. Die unabhängige externe Prüfung steht aus. Die folgenden Etappen beschreiben frühere Entwicklungsstände.
 
 ## 0.1.1 experimental
 

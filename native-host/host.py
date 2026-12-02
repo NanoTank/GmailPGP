@@ -19,7 +19,7 @@ import sys
 import time
 
 NAME = "com.nanotank.gmailpgp"
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 GECKO = "gmailpgp@nanotank.github.io"
 LIMIT = 1_000_000
 TEXT = 120_000

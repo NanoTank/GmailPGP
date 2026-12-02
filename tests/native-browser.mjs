@@ -42,7 +42,7 @@ try {
     await context.waitForEvent("serviceworker", {timeout: 10_000});
   const page = await context.newPage();
   await page.goto(new URL("options.html", worker.url()).href);
-  await page.getByText("GmailPGP Host 0.1.2", {exact: false}).waitFor({timeout: 10_000});
+  await page.getByText("GmailPGP Host 0.1.3", {exact: false}).waitFor({timeout: 10_000});
   await page.getByText("Import public keys", {exact: true}).click();
   await page.locator("#importFile").setInputFiles({
     name: "fixture.asc", mimeType: "application/pgp-keys", buffer: Buffer.from(armor),

@@ -1,6 +1,6 @@
 # Security and threat model
 
-GmailPGP 1.0.0 is based on the build accepted in live Gmail on Chrome, Kubuntu 26.04, KDE Plasma and Wayland. An independent external security review is pending. The security report records open medium findings for sender and key assignment, stale plaintext in the separate viewer tab, DOM-based send validation and loss of in-memory editor data. It also records a low finding about test supply-chain provenance and documentation. [Security and acceptance report](docs/SECURITY-REVIEW-0.1.6-DE.md) Report vulnerabilities privately through GitHub’s private vulnerability reporting facility when available. Use synthetic keys and messages in reports and omit confidential data.
+GmailPGP 1.0.1 is based on the build accepted in live Gmail on Chrome, Kubuntu 26.04, KDE Plasma and Wayland. An independent external security review is pending. The security report records open medium findings for sender and key assignment, stale plaintext in the separate viewer tab, DOM-based send validation and loss of in-memory editor data. It also records a low finding about test supply-chain provenance and documentation. [Security and acceptance report](docs/SECURITY-REVIEW-0.1.6-DE.md) Report vulnerabilities privately through GitHub’s private vulnerability reporting facility when available. Use synthetic keys and messages in reports and omit confidential data.
 
 ## Boundaries
 

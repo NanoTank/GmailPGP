@@ -1,6 +1,6 @@
-# GmailPGP 1.0.0
+# GmailPGP 1.0.1
 
-GmailPGP verbindet Gmail im Linux-Browser mit deinem lokalen GnuPG-Schlüsselbund. Die Erweiterung kann Nachrichten signieren, verschlüsseln und entschlüsseln. Der geschützte Editor und der Nachrichtenbetrachter öffnen sich je nach Browser in der Seitenleiste oder in einem separaten Erweiterungs-Tab. Der Benutzer hat den Freigabestand 0.1.7 und die Sicherheitskorrekturen in echtem Gmail unter Chrome, Kubuntu 26.04, KDE Plasma und Wayland abgenommen. Version 1.0.0 verwendet dasselbe Programmverhalten.
+GmailPGP verbindet Gmail im Linux-Browser mit deinem lokalen GnuPG-Schlüsselbund. Die Erweiterung kann Nachrichten signieren, verschlüsseln und entschlüsseln. Der geschützte Editor und der Nachrichtenbetrachter öffnen sich je nach Browser in der Seitenleiste oder in einem separaten Erweiterungs-Tab. Der Benutzer hat den Freigabestand 0.1.7 und die Sicherheitskorrekturen in echtem Gmail unter Chrome, Kubuntu 26.04, KDE Plasma und Wayland abgenommen. Version 1.0.1 behält dieses Gmail-Verhalten bei und verbessert die Zuverlässigkeit der GnuPG-Prüfung.
 
 [English installation guide](README.md) · [Deutsche Benutzeranleitung](docs/USER-DE.md)
 
@@ -22,13 +22,13 @@ Der Installer ist für reguläre Desktop-Browserpakete vorgesehen. Flatpak und S
 
 ## 2. Linux-Paket entpacken und den Host registrieren
 
-Lade **`GmailPGP-1.0.0-linux.tar.gz`** und **`SHA256SUMS.txt`** aus der [Version 1.0.0 auf GitHub](https://github.com/NanoTank/GmailPGP/releases/tag/v1.0.0) in denselben Ordner. Prüfe das Archiv mit `sha256sum --ignore-missing -c SHA256SUMS.txt`. Die separaten Chromium- und Firefox-ZIPs enthalten nur die jeweilige Browser-Erweiterung. Falls du einen Quellcheckout hast, kannst du das vollständige Paket mit `bash scripts/package.sh` unter `dist/` erzeugen. Für den direkten Start aus dem Checkout erzeugt `python3 scripts/build.py` die Erweiterungsordner `build/chromium/` und `build/firefox/`.
+Lade **`GmailPGP-1.0.1-linux.tar.gz`** und **`SHA256SUMS.txt`** aus dem Eintrag für Version 1.0.1 auf der [GitHub-Release-Seite](https://github.com/NanoTank/GmailPGP/releases) in denselben Ordner. Prüfe das Archiv mit `sha256sum --ignore-missing -c SHA256SUMS.txt`. Die separaten Chromium- und Firefox-ZIPs enthalten nur die jeweilige Browser-Erweiterung. Falls du einen Quellcheckout hast, kannst du das vollständige Paket mit `bash scripts/package.sh` unter `dist/` erzeugen. Für den direkten Start aus dem Checkout erzeugt `python3 scripts/build.py` die Erweiterungsordner `build/chromium/` und `build/firefox/`.
 
 Wechsle im Terminal in den Ordner mit dem Linux-Archiv, entpacke es und öffne das entpackte Verzeichnis.
 
 ```sh
-tar -xzf GmailPGP-1.0.0-linux.tar.gz
-cd GmailPGP-1.0.0
+tar -xzf GmailPGP-1.0.1-linux.tar.gz
+cd GmailPGP-1.0.1
 ```
 
 Registriere den Host für deinen Browser. Wähle einen der folgenden Befehle.
@@ -76,7 +76,7 @@ gpg --list-secret-keys --with-fingerprint --with-subkey-fingerprint
 ```
 
 1. Öffne die GmailPGP-Einstellungen über das Erweiterungssymbol. Stelle bei Bedarf **Sprache** auf **Deutsch**.
-2. Klicke **Verbindung testen und Schlüssel aktualisieren**. Erwartet werden **Verbunden**, die GnuPG-Version und **GmailPGP Host 0.1.2**. Die Erweiterung zeigt **1.0.0**.
+2. Klicke **Verbindung testen und Schlüssel aktualisieren**. Erwartet werden **Verbunden**, die GnuPG-Version und **GmailPGP Host 0.1.3**. Die Erweiterung zeigt **1.0.1**.
 3. Wähle zum Signieren den vollständigen Fingerabdruck des passenden privaten Signaturschlüssels für dein Gmail-Konto oder einen Standardschlüssel. Aktiviere die gewünschten Optionen und speichere.
 4. Zum Verschlüsseln benötigst du die öffentlichen Schlüssel der Empfänger. Unter **Öffentliche Schlüssel importieren** kannst du eine lokale ASC-Datei oder einen Schlüsselblock einfügen. Sieh dir die vollständigen Fingerabdrücke an, prüfe sie über einen unabhängigen Kanal und bestätige erst dann den Import.
 5. Lade Gmail neu. Erstelle eine Testnachricht mit unvertraulichem Inhalt und verwende bei Bedarf den Gmail-Klartextmodus. Prüfe je nach ausgewählter Funktion den Signaturstatus oder ver- und entschlüssele eine Nachricht mit einem dafür vorgesehenen Testkonto.
@@ -91,7 +91,7 @@ Gmail kann vor der Übernahme eingegebenen Text bereits unverschlüsselt gespeic
 
 ## Bestehende Installation aktualisieren
 
-1. Entpacke das neue Linux-Archiv separat. Ein funktionierender **Native Messaging Host 0.1.2** bleibt installiert. Führe `./scripts/install.sh` aus dem neuen Paket für deinen Browser aus, wenn der Host fehlt oder älter ist. Installer und Host prüfen GnuPG einschließlich unterstützter Distributions-Backports.
+1. Entpacke das neue Linux-Archiv separat. Führe `./scripts/install.sh` aus dem neuen Paket für deinen Browser aus, um den **Native Messaging Host 0.1.3** zu installieren oder zu aktualisieren. Installer und Host prüfen GnuPG einschließlich unterstützter Distributions-Backports.
 2. Aktualisiere die Erweiterungsdateien und lade die Erweiterung im bisherigen Browserprofil neu. Behalte dieselbe Erweiterungs-ID und dasselbe Browserprofil, wenn du die lokalen Einstellungen übernehmen möchtest. In Firefox lädst du das temporäre Add-on aus dem neuen Manifest.
 3. Lade Gmail neu und prüfe die Verbindung sowie die angezeigten Versionen.
 

@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 1.0.1 regression coverage
+
+Native Messaging Host 0.1.3 adds regression coverage for system-query timeouts, execution failures, invalid GnuPG version responses and fail-closed behavior. CI reports the Ubuntu runner's GnuPG installation and package integrity and verifies the SHA-256 checkout, Python and JavaScript suites, Chromium and Firefox fixtures, and Chromium Native Messaging integration.
+
 ## 1.0.0 release acceptance
 
 The user accepted the 0.1.7 release candidate on Google Chrome, Kubuntu 26.04 LTS, KDE Plasma and Wayland. Reloading Gmail retained the encryption requirement. An invalid draft session prevented ciphertext handoff. Canceling the release of encryption protection left the Gmail body locked. This is a user-reported live Gmail acceptance. The 1.0.0 release changes version metadata and documentation and uses the same functional code and Native Messaging Host 0.1.2. See the [security and acceptance report](SECURITY-REVIEW-0.1.6-DE.md) for the residual findings and limits of the review.

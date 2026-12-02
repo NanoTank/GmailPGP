@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- Native Messaging Host 0.1.3 gives GnuPG system queries up to 30 seconds and identifies failed validation steps with fixed diagnostic codes. GnuPG validation remains fail-closed. The minimum compatible host version is 0.1.2.
+- CI reports GnuPG version, executable path, permissions, package version and integrity. Regression tests cover validation timeouts and failures.
+- CI uses `actions/setup-node@v7` with Node.js 22 for project tests and retains SHA-256 checkout verification.
+
 ## 1.0.0
 
 - First stable release based on the functionally accepted 0.1.7 build.
