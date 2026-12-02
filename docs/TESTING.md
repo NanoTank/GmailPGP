@@ -5,7 +5,8 @@
 1. Install Python 3.9+, GnuPG 2.4+, GPG-Agent and Node.js. Use a user session that allows local Unix sockets.
 2. Run `python3 -m unittest discover -s tests -v`. The suite generates only temporary GnuPG keys in temporary keyrings and cleans up the isolated agent. No personal keys are read. It also checks native framing, caller arguments, parallel requests, limits, timeout behavior, installation ownership and archive reproducibility.
 3. Run `npm install --no-save playwright@1.55.1` and `npx playwright install chromium firefox`, then `node tests/browser.mjs`. Run `node tests/check-js-node.mjs` for the scripted routing and compose-text checks. These DOM fixtures exercise shared browser-side code with a fake WebExtension API. They do not test Gmail or native browser registration.
-4. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
+4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
+5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
 ## 0.1.1 automated results
 
@@ -15,7 +16,7 @@ The Linux native suite used GnuPG 2.4.8 and isolated keyrings. It covers signing
 | --- | --- | --- | --- | --- |
 | Manifest and registration generation | Automated | Automated | Automated | Automated |
 | 0.1.1 Playwright DOM fixture | Pending | Chromium 140 passed | Firefox 141 passed | Pending |
-| 0.1.1 actual installation and Native Messaging | Pending | Pending | Pending | Pending |
+| 0.1.1 actual installation and Native Messaging | Pending | Passed with a temporary profile and isolated public-key import | Pending | Pending |
 | 0.1.1 real Gmail signing, verification and encryption | Pending | Pending | Pending | Pending |
 | 0.1.0 real Gmail signing and verification | Passed on KDE Wayland with four monitors | Pending | Pending | Pending |
 

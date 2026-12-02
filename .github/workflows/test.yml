@@ -35,3 +35,5 @@ jobs:
           npx playwright install --with-deps chromium firefox
       - name: Chromium and Firefox fixtures
         run: node tests/browser.mjs
+      - name: Chromium Native Messaging integration
+        run: node tests/native-browser.mjs
