@@ -44,7 +44,13 @@ try:
             exception = ptr()
             result = evaluate(context, script, None, None, 1, ctypes.byref(exception))
             if exception.value:
-                sys.exit("Background fixture execution failed.")
+                details = as_string(context, exception, None)
+                try:
+                    output = ctypes.create_string_buffer(256)
+                    extract(details, output, len(output))
+                    sys.exit("JavaScript fixture failed: " + output.value.decode())
+                finally:
+                    release_string(details)
             return result
         finally:
             release_string(script)
@@ -61,5 +67,9 @@ try:
         print("Background routing and privacy fixture passed")
     finally:
         release_string(outcome)
+    run(b"globalThis.TextEncoder = class { encode(value) { return {length: encodeURIComponent(value).replace(/%[A-F0-9]{2}/g, 'x').length}; } };")
+    for name in ("extension/compose-text.js", "tests/compose-text-assertions.js"):
+        run((root / name).read_bytes())
+    print("Compose text regression checks passed")
 finally:
     release(context)

@@ -7,18 +7,21 @@
 3. Run `npm install --no-save playwright@1.55.1` and `npx playwright install chromium firefox`, then `node tests/browser.mjs`. These DOM fixtures exercise shared browser-side code with a fake WebExtension API. They do not test Gmail or native browser registration.
 4. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
-In the development sandbox, Unix socket binding used by GPG-Agent was denied. Chrome 158.0.8127.88 was present but its headless startup was denied at a socket operation. Firefox and Chromium launcher probes did not produce browser versions. Native framing, registration, timeout and package tests ran using GnuPG 2.4.8. The JavaScript sources passed the JavaScriptCore parser and background authorization fixture, including blocked unauthorized callers, port recovery, isolated decryption and ciphertext-only delivery. Browser engine fixtures, live native messaging and real Gmail are pending here.
+In the development sandbox, Unix socket binding used by GPG-Agent was denied. Chrome 158.0.8127.88 was present but its headless startup was denied at a socket operation. Firefox and Chromium launcher probes did not produce browser versions. Native framing, registration, timeout and package tests ran using GnuPG 2.4.8. The JavaScript sources passed the JavaScriptCore parser and background authorization fixture, including blocked unauthorized callers, port recovery, isolated decryption and ciphertext-only delivery. The practical Chrome signing result is recorded below.
 
 | Check | Chrome | Chromium | Firefox | Brave |
 | --- | --- | --- | --- | --- |
 | Manifest and registration file generation | Automated | Automated | Automated | Automated |
 | Chromium or Firefox DOM fixture | Pending | Defined, run pending | Defined, run pending | Pending |
-| Actual extension installation and Native Messaging | Pending | Pending | Pending | Pending |
-| Real Gmail signing, verification and encryption | Pending | Pending | Pending | Pending |
+| Actual extension installation and Native Messaging | Confirmed for signing | Pending | Pending | Pending |
+| Real Gmail signing and verification | Passed | Pending | Pending | Pending |
+| Real Gmail encryption and decryption | Pending | Pending | Pending | Pending |
 | Pinentry, background restart and parallel use | Pending | Pending | Pending | Pending |
-| KDE Wayland, X11, multiplatform displays and themes | Pending | Pending | Pending | Pending |
+| KDE Wayland, X11, multiplatform displays and themes | Signing passed on KDE Wayland with four monitors. Other scenarios pending | Pending | Pending | Pending |
 
 ## Practical Gmail acceptance
+
+Chrome on Linux with KDE Wayland and four monitors passed the live Gmail signing check. The delivered message was downloaded and its MIME plain-text part extracted. GnuPG independently verified a valid Ed25519 signature on that part. GmailPGP automatically verified the incoming signature and displayed the expected warning when the sender identity differed.
 
 Run the following on each mandatory browser using separate test accounts and disposable keys. Record browser and GnuPG versions, package type, desktop, Wayland/X11, Gmail language and expected and actual outcome for each case. Start with distribution packages or upstream releases that can use desktop Native Messaging. Use a dedicated test desktop user if you need to keep disposable keys entirely separate from your regular keyring.
 

@@ -1,4 +1,4 @@
-.gmailpgp-compose, .gmailpgp-result {
+.gmailpgp-result {
   color-scheme: light dark;
   color: light-dark(#202124, #f1f3f4);
   background: light-dark(#f4f7fb, #202124);
@@ -7,9 +7,43 @@
   font: 13px system-ui, sans-serif;
   padding: .3rem .5rem;
 }
-.gmailpgp-compose { display: inline-flex; gap: .45rem; align-items: center; margin-inline-start: .4rem; }
 .gmailpgp-compose label { white-space: nowrap; }
 .gmailpgp-compose input { vertical-align: middle; }
-.gmailpgp-status { max-width: 22rem; }
 .gmailpgp-result { margin-block: .4rem; overflow-wrap: anywhere; }
 .gmailpgp-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The compose surface can be light even when the browser theme is dark. */
+.gmailpgp-compose {
+  display: inline-flex;
+  gap: .45rem;
+  align-items: center;
+  margin-inline-start: .4rem;
+  padding: .3rem .5rem;
+  font: 13px system-ui, sans-serif;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  background: transparent;
+  color-scheme: inherit;
+  white-space: normal;
+}
+.gmailpgp-status-row {
+  display: block;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: .3rem .6rem;
+  color: inherit;
+  font: 13px system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.gmailpgp-status-row[hidden] { display: none; }
+.gmailpgp-status-row pre {
+  margin-block: .25rem;
+  max-block-size: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}

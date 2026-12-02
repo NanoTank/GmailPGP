@@ -24,7 +24,7 @@ def build(browser, destination):
         "permissions": ["nativeMessaging", "storage"],
         "action": {"default_title": "GmailPGP"},
         "content_scripts": [{"matches": ["https://mail.google.com/mail/*"],
-                             "js": ["api.js", "compose.js", "incoming.js"], "css": ["content.css"],
+                             "js": ["api.js", "compose-text.js", "compose.js", "incoming.js"], "css": ["content.css"],
                              "run_at": "document_start"}],
         "options_ui": {"page": "options.html", "open_in_tab": True},
     }

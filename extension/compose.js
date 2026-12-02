@@ -1,5 +1,6 @@
 (() => {
   const {api, call, request, settings, error, text} = PGP;
+  const {normalized, canonical, comparableArmor, difference} = PGPComposeText;
   const ROOT = '[role="dialog"], .M9';
   const BODY = '[contenteditable="true"][role="textbox"], [contenteditable="plaintext-only"][role="textbox"]';
   const CONTROL = 'button, [role="button"], [role="menuitem"]';
@@ -12,7 +13,7 @@
   let storageFailed = false;
   let scheduled = false;
   const t = (en, de) => text(prefs?.language ?? "auto", en, de);
-  const own = element => element.closest(".gmailpgp-compose");
+  const own = element => element.closest(".gmailpgp-compose, .gmailpgp-status-row");
   const label = element => ["data-tooltip", "aria-label", "title"].map(name => element.getAttribute(name) ?? "");
   const controlLabel = value => value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
   function isSend(element) {
@@ -26,7 +27,16 @@
   const defaultSign = () => prefs?.remember ? prefs.lastSign : prefs?.sign;
   const defaultProtection = () => !!prefs?.enabled && (defaultEncrypt() || defaultSign());
   const enabled = state => state?.busy || state?.sent || (!!prefs?.enabled && (state?.sign || state?.encrypt));
-  const status = (state, message) => { if (state) state.status.textContent = message; };
+  function status(state, message, reports = []) {
+    if (!state) return;
+    state.message = message;
+    state.reports = reports;
+    state.status.textContent = message;
+    state.details.hidden = reports.length === 0;
+    state.details.open = false;
+    state.details.querySelector("pre").textContent = reports.length ? JSON.stringify(reports, null, 2) : "";
+    state.statusRow.hidden = !message && !reports.length;
+  }
   const make = (name, value) => {
     const element = document.createElement(name);
     if (value) element.textContent = value;
@@ -82,7 +92,7 @@
     }
     const ticket = crypto.randomUUID();
     state.ticket = ticket;
-    state.route = {headers: snapshot(root, state.body), recipients, account: account(), sign: state.sign};
+    state.route = {headers: encryptionSnapshot(root, state.body), recipients, account: account(), sign: state.sign};
     state.sealed = "";
     status(state, t("Opening the protected editor…", "Geschützter Editor wird geöffnet…"));
     try {
@@ -98,7 +108,7 @@
   function routeValid(root, state) {
     if (!prefs?.enabled || !state.encrypt || !state.route || !state.body.isConnected || state.sent ||
         !state.button.isConnected || !isSend(state.button) || state.route.sign !== state.sign ||
-        snapshot(root, state.body) !== state.route.headers) return false;
+        encryptionSnapshot(root, state.body) !== state.route.headers) return false;
     const actual = encryptionRecipients(root, state.body);
     return actual && JSON.stringify(actual) === JSON.stringify(state.route.recipients);
   }
@@ -125,16 +135,52 @@
     respond({ok: false});
     return false;
   });
+  function sendAnchor(root, button) {
+    const toolbar = button.closest(TOOLBAR + ", td");
+    const boundary = toolbar && toolbar !== root ? toolbar : root;
+    let anchor = button;
+    while (anchor.parentElement && anchor.parentElement !== boundary) anchor = anchor.parentElement;
+    // Some Gmail layouts put the dropdown in the next toolbar item.
+    let next = anchor.nextElementSibling;
+    if (own(next ?? anchor)) next = next?.nextElementSibling;
+    if (next && (next.matches(CONTROL) && (isAlternative(next) || next.getAttribute("aria-haspopup") === "menu") ||
+        [...next.querySelectorAll(CONTROL)].some(control => isAlternative(control) ||
+          control.getAttribute("aria-haspopup") === "menu"))) return next;
+    return anchor;
+  }
+  function placeStatus(state) {
+    let line = state.button.closest(TOOLBAR);
+    if (line) {
+      // The status must be outside table rows and cells used by some Gmail layouts.
+      const table = line.closest("table");
+      if (table) line = table.contains(state.body) ? null : table;
+    }
+    if (line && !line.contains(state.body)) {
+      if (line.previousElementSibling !== state.statusRow) line.before(state.statusRow);
+    } else if (state.body.nextElementSibling !== state.statusRow) {
+      state.body.after(state.statusRow);
+    }
+  }
   function synchronize(root) {
     const pair = compose(root);
     const previous = states.get(root);
+    if (previous?.busy) return;
     if (!pair || !prefs?.enabled) {
-      if (previous?.ui.isConnected && !previous.busy && !previous.sent) previous.ui.remove();
+      if (previous && !previous.sent) {
+        previous.ui.remove();
+        previous.statusRow.remove();
+      }
       return;
     }
+    const anchor = sendAnchor(root, pair.button);
     if (previous?.ui.isConnected && previous.button === pair.button && previous.body === pair.body &&
-        (previous.language === prefs.language || previous.busy || previous.ticket || previous.sealed)) return;
+        (previous.language === prefs.language || previous.ticket || previous.sealed)) {
+      if (anchor.nextElementSibling !== previous.ui) anchor.after(previous.ui);
+      placeStatus(previous);
+      return;
+    }
     previous?.ui.remove();
+    previous?.statusRow.remove();
     const ui = make("span");
     ui.className = "gmailpgp-compose";
     const toggle = make("input");
@@ -151,11 +197,18 @@
     const hint = make("span");
     hint.className = "gmailpgp-status";
     hint.setAttribute("role", "status");
+    const statusRow = make("div");
+    statusRow.className = "gmailpgp-status-row";
+    statusRow.hidden = true;
+    const details = make("details");
+    details.hidden = true;
+    details.append(make("summary", t("Structural diagnostics", "Strukturdiagnose")), make("pre"));
+    statusRow.append(hint, details);
     toggle.checked = previous?.sign ?? defaultSign();
-    const state = {...pair, ui, toggle, encryptToggle, language: prefs.language, status: hint, sign: toggle.checked, encrypt: encryptToggle.checked,
+    const state = {...pair, ui, toggle, encryptToggle, language: prefs.language, status: hint, statusRow, details, sign: toggle.checked, encrypt: encryptToggle.checked,
       ticket: "", route: null, sealed: "", busy: false,
       sent: previous?.sent ?? false, replaying: false};
-    ui.append(labelNode, encryptLabel, hint);
+    ui.append(labelNode, encryptLabel);
     states.set(root, state);
     tracked.add(root);
     toggle.addEventListener("change", () => {
@@ -186,7 +239,9 @@
       }
       if (event.isTrusted && state.encrypt) void openEditor(root, state);
     });
-    pair.button.insertAdjacentElement("afterend", ui);
+    anchor.after(ui);
+    placeStatus(state);
+    if (previous?.message && previous.language === prefs.language) status(state, previous.message, previous.reports);
     if (state.encrypt) status(state, t("Write encrypted mail in the protected editor. Click Send to open it.",
       "Verschlüsselte E-Mails im geschützten Editor schreiben. Mit Senden öffnen."));
     if (state.sent) {
@@ -221,41 +276,122 @@
       }
     }
   }).observe(document, {subtree: true, childList: true, attributes: true,
-    attributeFilter: ["contenteditable", "aria-label", "data-tooltip", "role"]});
+    attributeFilter: ["contenteditable", "aria-label", "aria-haspopup", "data-tooltip", "role"]});
 
-  const normalized = value => value.replace(/\r\n/g, "\n");
-  const canonical = value => normalized(value).replace(/[ \t]+$/gm, "").replace(/\n$/, "");
   function plain(body) {
     return [...body.querySelectorAll("*")].every(child => ["DIV", "BR"].includes(child.tagName) &&
       [...child.attributes].every(attribute => ["dir"].includes(attribute.name)));
   }
-  function insert(body, value) {
+  function insert(body, value, beforeInsert = () => {}) {
     body.focus();
+    beforeInsert();
     const selection = document.getSelection();
     const range = document.createRange();
     range.selectNodeContents(body);
     selection.removeAllRanges();
     selection.addRange(range);
-    const result = document.execCommand("insertText", false, value);
-    selection.removeAllRanges();
-    return result;
+    try {
+      return document.execCommand("insertText", false, value);
+    } finally {
+      selection.removeAllRanges();
+    }
   }
-  function snapshot(root, body) {
+  function insertPlainLines(body, value) {
+    const fragment = document.createDocumentFragment();
+    for (const [index, line] of value.split("\n").entries()) {
+      if (index) fragment.append(document.createElement("br"));
+      fragment.append(document.createTextNode(line));
+    }
+    body.replaceChildren(fragment);
+    body.dispatchEvent(new InputEvent("input", {bubbles: true, inputType: "insertReplacementText"}));
+  }
+  function encryptionSnapshot(root, body) {
     const addresses = [...root.querySelectorAll("[email], [data-hovercard-id], input, textarea, [name=from]")].filter(
       node => !body.contains(node) && !own(node)
     ).map(node => [node.getAttribute("email"), node.getAttribute("data-hovercard-id"), node.value, node.getAttribute("name")]);
     return JSON.stringify([account(), addresses]);
   }
-  function dispatchSend(state) {
+  function snapshot(root, body) {
+    const names = '[name="subjectbox" i], [name="subject" i], [name="from" i], [name="to" i], [name="cc" i], [name="bcc" i]';
+    const headers = {account: account(), subject: [], sender: [], recipients: []};
+    for (const node of root.querySelectorAll(`[email], [data-hovercard-id], ${names}, input:not([type="hidden"]), textarea`)) {
+      if (body.contains(node) || own(node) || node.closest(ROOT) !== root) continue;
+      const name = node.getAttribute("name")?.toLowerCase();
+      const email = node.getAttribute("email") ?? "";
+      const hover = node.getAttribute("data-hovercard-id") ?? "";
+      const value = typeof node.value === "string" ? node.value : "";
+      const group = node.closest(`${names}, [aria-label="To" i], [aria-label="Cc" i],
+        [aria-label="Bcc" i], [aria-label="An" i], [aria-label="From" i], [aria-label="Von" i]`);
+      const groupLabel = group?.getAttribute("aria-label")?.toLowerCase();
+      const field = group?.getAttribute("name")?.toLowerCase() ??
+        ({an: "to", von: "from", to: "to", cc: "cc", bcc: "bcc", from: "from"})[groupLabel] ?? "";
+      if (name === "subjectbox" || name === "subject") headers.subject.push(value);
+      else if (field === "from") headers.sender.push([value, email, hover, node.textContent]);
+      else if (email || hover || value) headers.recipients.push([field, name ?? "", email, hover, value]);
+    }
+    return Object.fromEntries(Object.entries(headers).map(([field, value]) => [field, JSON.stringify(value)]));
+  }
+  const diagnostics = {
+    editor_detached: ["Gmail closed or detached the draft editor.", "Gmail hat den Entwurfseditor geschlossen oder entfernt."],
+    body_replaced: ["Gmail replaced the message body editor.", "Gmail hat das Textfeld des Entwurfs ersetzt."],
+    send_replaced: ["Gmail replaced or relabelled the Send button.", "Gmail hat die Senden-Schaltfläche ersetzt oder umbenannt."],
+    send_disabled: ["Gmail disabled the Send button.", "Gmail hat die Senden-Schaltfläche deaktiviert."],
+    compose_ambiguous: ["The draft controls are no longer uniquely identifiable.", "Die Entwurfsbedienelemente sind nicht mehr eindeutig erkennbar."],
+    state_changed: ["The protected draft session changed.", "Die geschützte Entwurfssitzung hat sich geändert."],
+    protection_changed: ["Signing settings changed during the operation.", "Die Signatureinstellungen wurden während des Vorgangs geändert."],
+    account_changed: ["The Gmail account changed during signing.", "Das Gmail-Konto hat sich beim Signieren geändert."],
+    subject_changed: ["The subject changed during signing.", "Der Betreff hat sich beim Signieren geändert."],
+    sender_changed: ["The From field changed during signing.", "Das Absenderfeld hat sich beim Signieren geändert."],
+    recipients_changed: ["Recipient fields changed during signing.", "Die Empfängerfelder haben sich beim Signieren geändert."],
+    body_format_changed: ["Unsupported formatting appeared in the draft.", "Im Entwurf ist ein nicht unterstütztes Format aufgetreten."],
+    body_changed: ["The draft text changed during signing.", "Der Entwurfstext hat sich beim Signieren geändert."],
+    editor_focus: ["Gmail moved focus away from the message body.", "Gmail hat den Fokus aus dem Textfeld verschoben."],
+    insert_failed: ["The browser could not insert the signed block.", "Der Browser konnte den signierten Block nicht einfügen."],
+    insert_mismatch: ["The inserted block differs from the signed block.", "Der eingefügte Block weicht vom signierten Block ab."],
+    inserted_changed: ["The inserted block changed during verification.", "Der eingefügte Block hat sich während der Prüfung geändert."],
+    signature_response: ["GnuPG did not return a signed block.", "GnuPG hat keinen signierten Block zurückgegeben."],
+    generated_verify_failed: ["GnuPG could not verify the generated signature.", "GnuPG konnte die erzeugte Signatur nicht prüfen."],
+    generated_verify_invalid: ["GnuPG did not produce exactly one valid signature.", "GnuPG hat keine einzelne gültige Signatur erzeugt."],
+    generated_verify_signer: ["The generated signature uses an unexpected key.", "Die erzeugte Signatur stammt von einem unerwarteten Schlüssel."],
+    generated_verify_coverage: ["The generated signature covers different text.", "Die erzeugte Signatur deckt einen anderen Text ab."],
+    verify_failed: ["GnuPG could not verify the inserted block.", "GnuPG konnte den eingefügten Block nicht prüfen."],
+    verify_invalid: ["The inserted block does not have exactly one valid signature.", "Der eingefügte Block hat keine einzelne gültige Signatur."],
+    verify_signer: ["The inserted signature uses an unexpected key.", "Die eingefügte Signatur stammt von einem unerwarteten Schlüssel."],
+    verify_coverage: ["The verified text differs from the original draft.", "Der geprüfte Text weicht vom ursprünglichen Entwurf ab."],
+  };
+  function signingCheck(condition, code) {
+    if (!condition) throw new Error(code);
+  }
+  const signerSettings = () => JSON.stringify([prefs?.enabled, prefs?.signer, prefs?.accounts]);
+  function current(root, state, headers, selection) {
+    const {body, button} = state;
+    signingCheck(root.isConnected, "editor_detached");
+    signingCheck(body.isConnected && root.contains(body) && body.isContentEditable, "body_replaced");
+    signingCheck(button.isConnected && root.contains(button) && isSend(button), "send_replaced");
+    signingCheck(!button.matches(":disabled, [aria-disabled=true]"), "send_disabled");
+    const pair = compose(root);
+    signingCheck(pair?.body === body && pair.button === button, "compose_ambiguous");
+    signingCheck(states.get(root) === state && !state.encrypt && state.sign, "state_changed");
+    signingCheck(prefs?.enabled && signerSettings() === selection, "protection_changed");
+    const now = snapshot(root, body);
+    for (const field of ["account", "subject", "sender", "recipients"]) {
+      signingCheck(headers[field] === now[field], field + "_changed");
+    }
+  }
+  function dispatchSend(state, replayCheck = null) {
+    state.replayCheck = replayCheck;
+    state.replayFailure = null;
     state.sent = true;
     state.replaying = true;
     try {
       state.button.click();
     } finally {
       state.replaying = false;
-      state.toggle.disabled = true;
-      state.encryptToggle.disabled = true;
+      state.replayCheck = null;
+      state.toggle.disabled = state.sent;
+      state.encryptToggle.disabled = state.sent;
     }
+    if (state.replayFailure) throw state.replayFailure;
     status(state, t("Send was handed to Gmail. Check Gmail's confirmation.", "Versand an Gmail übergeben. Gmail-Bestätigung prüfen."));
   }
   function sendSealed(root, state) {
@@ -273,7 +409,7 @@
     } finally {
       state.inserting = false;
     }
-    if (!inserted || normalized(body.innerText) !== sealed || snapshot(root, body) !== state.route.headers ||
+    if (!inserted || normalized(body.innerText) !== sealed || encryptionSnapshot(root, body) !== state.route.headers ||
         !button.isConnected || !body.isConnected || !isSend(button) || hasAttachment(root)) {
       body.replaceChildren(...original);
       body.dispatchEvent(new Event("input", {bubbles: true}));
@@ -282,6 +418,21 @@
     }
     dispatchSend(state);
     invalidate(state);
+  }
+  async function verifyBlock(armor, signer, original, source, checkDraft) {
+    const fail = code => source === "generated" ? "generated_" + code : code;
+    let verified;
+    try {
+      verified = await request({op: "verify", text: armor});
+    } catch {
+      throw new Error(fail("verify_failed"));
+    }
+    checkDraft();
+    signingCheck(verified?.ok, fail("verify_failed"));
+    signingCheck(verified.signatures?.length === 1 && verified.signatures[0]?.state === "valid", fail("verify_invalid"));
+    signingCheck(verified.signatures[0].fingerprint === signer, fail("verify_signer"));
+    signingCheck(typeof verified.covered === "string" &&
+      canonical(verified.covered) === canonical(original), fail("verify_coverage"));
   }
   async function sign(root, state) {
     const {body, button, toggle} = state;
@@ -297,58 +448,98 @@
         "Einen nicht leeren Entwurf ohne vorhandene OpenPGP-Daten verwenden."));
       return;
     }
-    const html = body.innerHTML;
     const headers = snapshot(root, body);
-    const originalNodes = [...body.childNodes].map(node => node.cloneNode(true));
-    let beforeInput = false;
-    const changed = () => { beforeInput = true; };
-    body.addEventListener("beforeinput", changed, true);
-    body.addEventListener("input", changed, true);
+    const selection = signerSettings();
+    const guard = () => current(root, state, headers, selection);
+    const unchangedDraft = () => {
+      guard();
+      signingCheck(plain(body), "body_format_changed");
+      signingCheck(normalized(body.innerText) === original, "body_changed");
+    };
     state.busy = true;
     toggle.disabled = true;
     state.encryptToggle.disabled = true;
     status(state, t("Signing locally. Check Pinentry if prompted.", "Lokale Signatur läuft. Bei einer Abfrage Pinentry beachten."));
-    let armour = null;
-    let insertedHtml = null;
-    let attemptedInsertion = false;
-    const current = () => root.isConnected && body.isConnected && button.isConnected && isSend(button) &&
-      states.get(root) === state && prefs?.enabled && snapshot(root, body) === headers && !beforeInput &&
-      body.innerHTML === html && normalized(body.innerText) === original;
+    let originalNodes;
+    let insertedHtml;
+    const reports = [];
+    let editedAfterInsertion = false;
+    const edited = () => { editedAfterInsertion = true; };
     try {
       const result = await request({op: "sign", text: original, account: account()});
       if (!result?.ok) throw new Error(result?.error);
-      armour = result.text.replace(/\n$/, "");
-      const verified = await request({op: "verify", text: armour});
-      if (!verified?.ok || verified.signatures?.length !== 1 || verified.signatures[0].state !== "valid" ||
-          verified.signatures[0].fingerprint !== result.signer || typeof verified.covered !== "string" ||
-          canonical(verified.covered) !== canonical(original)) throw new Error("local_verify");
-      if (!current()) throw new Error("changed");
-      body.removeEventListener("beforeinput", changed, true);
-      body.removeEventListener("input", changed, true);
-      attemptedInsertion = true;
-      const inserted = insert(body, armour);
-      insertedHtml = body.innerHTML;
-      if (!inserted || normalized(body.innerText) !== armour || snapshot(root, body) !== headers ||
-          !button.isConnected || !body.isConnected || !isSend(button)) throw new Error("changed");
-      dispatchSend(state);
+      signingCheck(typeof result.text === "string" && PGP.fp(result.signer), "signature_response");
+      const armour = normalized(result.text).replace(/\n$/, "");
+      signingCheck(armour.startsWith("-----BEGIN PGP SIGNED MESSAGE-----\n") &&
+        armour.endsWith("\n-----END PGP SIGNATURE-----"), "signature_response");
+      unchangedDraft();
+      await verifyBlock(armour, result.signer, original, "generated", unchangedDraft);
+      let accepted;
+      try {
+        accepted = insert(body, armour, () => {
+          unchangedDraft();
+          signingCheck(document.activeElement === body || body.contains(document.activeElement), "editor_focus");
+          originalNodes = [...body.childNodes].map(node => node.cloneNode(true));
+        });
+      } catch (failure) {
+        if (!originalNodes) throw failure;
+      } finally {
+        if (originalNodes) insertedHtml = body.innerHTML;
+      }
+      guard();
+      const expected = comparableArmor(armour);
+      let raw = body.innerText;
+      const matches = () => plain(body) && comparableArmor(raw) === expected;
+      if (!matches()) {
+        reports.push({method: "execCommand", ...difference(armour, raw)});
+        // Retry only within this synchronous insertion attempt, with the original
+        // signed bytes and the same draft. No user text is re-signed.
+        signingCheck(document.activeElement === body || body.contains(document.activeElement), "editor_focus");
+        try {
+          insertPlainLines(body, armour);
+        } finally {
+          insertedHtml = body.innerHTML;
+        }
+        guard();
+        raw = body.innerText;
+        if (!matches()) reports.push({method: "textNodesAndBr", ...difference(armour, raw)});
+      }
+      const inserted = normalized(raw);
+      signingCheck(accepted || inserted !== original, "insert_failed");
+      signingCheck(plain(body), "body_format_changed");
+      signingCheck(matches(), "insert_mismatch");
+      body.addEventListener("beforeinput", edited, true);
+      body.addEventListener("input", edited, true);
+      status(state, t("Verifying the inserted block locally…", "Der eingefügte Block wird lokal geprüft…"));
+      const insertedUnchanged = () => {
+        guard();
+        signingCheck(plain(body), "body_format_changed");
+        signingCheck(normalized(body.innerText) === inserted, "inserted_changed");
+      };
+      await verifyBlock(inserted, result.signer, original, "inserted", insertedUnchanged);
+      insertedUnchanged();
+      dispatchSend(state, insertedUnchanged);
     } catch (failure) {
-      if (!state.sent && attemptedInsertion && body.isConnected && body.innerHTML === insertedHtml) {
+      body.removeEventListener("beforeinput", edited, true);
+      body.removeEventListener("input", edited, true);
+      if (!state.sent && originalNodes && !editedAfterInsertion && body.isConnected && body.innerHTML === insertedHtml) {
         body.replaceChildren(...originalNodes);
         body.dispatchEvent(new Event("input", {bubbles: true}));
       }
-      const message = failure.message === "changed"
-        ? t("The draft changed or Gmail modified the inserted text. Review and retry.", "Der Entwurf oder eingefügte Text hat sich geändert. Prüfen und erneut versuchen.")
-        : error(prefs?.language ?? "auto", failure.message);
-      status(state, message);
+      const diagnostic = Object.hasOwn(diagnostics, failure.message) ? diagnostics[failure.message] : null;
+      status(state, diagnostic ? t(...diagnostic) + " [" + failure.message + "]" :
+        error(prefs?.language ?? "auto", failure.message), reports);
     } finally {
       state.busy = false;
       state.replaying = false;
       toggle.disabled = state.sent;
       state.encryptToggle.disabled = state.sent;
-      body.removeEventListener("beforeinput", changed, true);
-      body.removeEventListener("input", changed, true);
+      body.removeEventListener("beforeinput", edited, true);
+      body.removeEventListener("input", edited, true);
+      queue(root);
     }
   }
+
   function block(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -364,6 +555,13 @@
     const state = root && states.get(root);
     if (state?.replaying && target === state.button) {
       state.replaying = false;
+      try {
+        state.replayCheck?.();
+      } catch (failure) {
+        block(event);
+        state.replayFailure = failure;
+        state.sent = false;
+      }
       return;
     }
     if (!prefs) {
