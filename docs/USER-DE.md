@@ -10,7 +10,15 @@ Signiert wird ausschließlich der Nachrichtentext einschließlich der sichtbaren
 
 ## Verschlüsseln und entschlüsseln
 
-Lege einen leeren Gmail-Entwurf an. Trage Empfänger in Gmail ein und halte die Einträge sichtbar. Entferne Anhänge und einen eventuell automatisch eingefügten Text aus dem Entwurf. Wähle **Verschlüsseln** und schreibe den vertraulichen Text im geschützten Erweiterungs-Tab. Vergleiche jeden vollständigen Fingerabdruck unabhängig mit den Empfängern. Bestätige, dass der Entwurf keine Anhänge hat. Nach der lokalen Verschlüsselung kehrst du zu Gmail zurück und klickst **Senden**. Wenn du bereits Text in Gmail geschrieben hast, kann Google ihn als Entwurf gespeichert haben.
+Lege einen leeren Gmail-Entwurf ohne Anhänge an. Trage die Empfänger ein, bestätige sie und halte die Empfängerfelder sichtbar. Entferne eine automatisch von Gmail eingefügte Signatur. Wähle **Verschlüsseln** oder klicke **Senden**, wenn Verschlüsselung bereits ausgewählt ist. Schreibe vertraulichen Text im geschützten Erweiterungs-Tab und prüfe jeden vollständigen Empfängerfingerabdruck unabhängig. Bestätige, dass der Entwurf keine Anhänge hat, und verschlüssele den Text. GmailPGP prüft das eingefügte Chiffrat und den Entwurf, wechselt zum ursprünglichen Gmail-Tab zurück und schließt den geschützten Editor. Verschicke die Nachricht in Gmail mit **Senden**. GmailPGP prüft den Entwurf direkt vor der Versandübergabe erneut.
+
+Bei einem Übernahmefehler bleibt der Text im geöffneten geschützten Editor erhalten. Zuvor in Gmail eingegebener Text wurde möglicherweise bereits bei Google gespeichert.
+
+## E-Mail-Signaturen
+
+Speichere unter **E-Mail-Signaturen** eine mehrzeilige Klartextsignatur pro Gmail-Konto und bei Bedarf eine gemeinsame Standardsignatur. Die Signaturen unterstützen Unicode, Leerzeilen und URLs. Der Browser speichert sie lokal. Aktiviere jeden gewünschten Nachrichtentyp ausdrücklich. Für Antworten und Weiterleitungen aktiviere zusätzlich die entsprechende Option. Deaktiviere die automatische Gmail-Signatur, um doppelte Signaturen zu vermeiden.
+
+Bei normalen und signierten E-Mails kannst du die eingefügte Signatur vor dem Versand bearbeiten oder löschen. Gmail kann diese Entwürfe samt Signatur speichern. Bei verschlüsselten E-Mails steht die Signatur im geschützten Editor und wird mitverschlüsselt sowie bei Bedarf mitsigniert. Beim Wechsel zur Verschlüsselung kann GmailPGP seine unveränderte Signatur nach Bestätigung aus einem ansonsten leeren Entwurf übernehmen. Entferne sonstigen Text manuell. GmailPGP berücksichtigt Bearbeitungen und Löschungen der Signatur während der geöffneten Entwurfssitzung.
 
 BCC verwendet dieselbe manuelle Schlüsselauswahl wie To und CC. GmailPGP verbirgt die Schlüssel-IDs aller Empfänger im OpenPGP-Block. Gmail verarbeitet weiterhin die Adressierung. In den Optionen kann ein eigener Verschlüsselungsfingerabdruck für eine entschlüsselbare Kopie angegeben werden.
 

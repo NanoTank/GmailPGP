@@ -1,5 +1,5 @@
 /* Executed by the offline JSC harness. No Gmail state or native keys. */
-const fixture = {native: [], writes: [], delivery: [], bindings: {}, listener: null, broken: false};
+const fixture = {native: [], writes: [], delivery: [], bindings: {}, listener: null, broken: false, handoff: [], insertionFails: false, activationFails: false, closeFails: false};
 const fingerprint = "A".repeat(40);
 const armor = "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----";
 const secondary = "B".repeat(40);
@@ -12,7 +12,9 @@ const browser = {
       remove: async keys => { for (const key of [keys].flat()) delete fixture.bindings[key]; },
     },
     local: {
-      get: async defaults => ({...defaults, enabled: true, accounts: {"test@example.invalid": fingerprint}}),
+      get: async defaults => ({...defaults, enabled: true, accounts: {"test@example.invalid": fingerprint},
+        emailSignatures: {byAccount: {"test@example.invalid": "Grüße 🙂\n\nhttps://example.invalid"}, fallback: "Default",
+          normal: true, signed: true, encrypted: true, replies: false}}),
       set: async item => fixture.writes.push(item),
     },
   },
@@ -29,19 +31,32 @@ const browser = {
           fixture.native.push(input);
           Promise.resolve().then(() => {
             if (fixture.broken) return disconnect();
-            receive({ok: true, text: input.op === "decrypt" ? "isolated plaintext" : input.op === "encrypt" ? armor : "native result"});
+            receive({ok: true, text: input.op === "decrypt" ? "isolated plaintext" : ["encrypt", "sign_and_encrypt"].includes(input.op) ? armor : "native result"});
           });
         },
       };
     },
   },
+  windows: {async update(window, options) { fixture.handoff.push(["focus", window, options]); }},
   tabs: {
     onRemoved: {addListener() {}},
     async create(value) { fixture.tab = value; return {id: 55}; },
+    async update(tab, options) {
+      fixture.handoff.push(["activate", tab, options]);
+      if (fixture.activationFails) throw new Error();
+      return {windowId: 7};
+    },
+    async remove(tab) {
+      fixture.handoff.push(["close", tab]);
+      if (fixture.closeFails) throw new Error();
+      for (const [key, value] of Object.entries(fixture.bindings)) if (value.owner === tab) delete fixture.bindings[key];
+    },
     async sendMessage(tab, message) {
+      fixture.handoff.push([message.op, tab]);
       fixture.delivery.push({tab, message});
       if (tab !== 11) return {ok: false};
-      if (message.op === "validate_editor") return {ok: true, recipients: ["peer@example.invalid"], sign: false};
+      if (message.op === "validate_editor") return {ok: true, recipients: ["peer@example.invalid"], sign: true, account: "test@example.invalid"};
+      if (message.op === "sealed" && fixture.insertionFails) return {ok: false, error: "armor_insertion_failed"};
       return {ok: true};
     },
   },

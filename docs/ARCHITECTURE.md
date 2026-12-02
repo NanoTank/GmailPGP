@@ -30,3 +30,7 @@ Flatpak and Snap browsers have independent filesystem confinement. Mozilla docum
 - [Chromium portal support tracker](https://issues.chromium.org/issues/40275910)
 - [GnuPG command and option reference](https://gnupg.org/documentation/manuals/gnupg24/gpg.1.html)
 - [Machine-readable GnuPG interface](https://github.com/gpg/gnupg/blob/master/doc/DETAILS)
+
+Personal email signatures are opt-in settings in local extension storage. The compose adapter applies an account's signature once per open draft and retains the identity of the inserted node in memory. Only an untouched GmailPGP node in an otherwise blank draft qualifies for confirmed transfer. The protected editor receives the configured signature through its extension session and submits its editable text directly to the background process.
+
+After the native host returns ciphertext, the compose adapter checks the original draft, inserts the armor and verifies its contents. The background activates the original tab and window, confirms that the adapter still sees the same route and ciphertext, and closes the protected tab. The normal Gmail Send action rechecks the route, account, recipients, attachments and ciphertext before delivery. Only the armor is relayed to Gmail.

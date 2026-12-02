@@ -33,6 +33,22 @@
     <p id="warning" data-label="warning"></p>
     <button id="save" type="submit" data-label="save"></button>
   </form>
+  <form id="emailSignatures">
+    <fieldset><legend data-label="emailSignatures"></legend>
+      <p data-label="signatureHint"></p>
+      <label><span data-label="signatureDefault"></span><textarea id="signatureDefault" rows="4" maxlength="16000" spellcheck="false"></textarea></label>
+      <label><span data-label="signatureAccount"></span><select id="signatureAccount"></select></label>
+      <label><span data-label="account"></span><input id="signatureAddress" type="email" autocomplete="off"></label>
+      <label><span data-label="signatureText"></span><textarea id="signatureText" rows="4" maxlength="16000" spellcheck="false"></textarea></label>
+      <p data-label="signatureDelete"></p>
+      <label><input id="signature-normal" type="checkbox"> <span data-label="signatureNormal"></span></label>
+      <label><input id="signature-signed" type="checkbox"> <span data-label="signatureSigned"></span></label>
+      <label><input id="signature-encrypted" type="checkbox"> <span data-label="signatureEncrypted"></span></label>
+      <label><input id="signature-replies" type="checkbox"> <span data-label="signatureReplies"></span></label>
+      <button type="submit" data-label="signatureSave"></button>
+      <p id="signatureStatus" role="status"></p>
+    </fieldset>
+  </form>
   <section class="options-panel" aria-labelledby="diagnosis">
     <h2 id="diagnosis" data-label="diagnosis"></h2>
     <p id="extensionVersion"></p>

@@ -78,10 +78,11 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
   const gmail = sender => sender.frameId === 0 && sender.tab?.id >= 0 &&
     typeof sender.url === "string" && sender.url.startsWith("https://mail.google.com/mail/") &&
     (!sender.origin || sender.origin === "https://mail.google.com");
-  async function seal(request, prefs, ticket) {
+  async function seal(request, prefs, ticket, owner) {
     // Ask the original document whether the ticket and header snapshot are still valid.
     const options = {frameId: 0};
-    const route = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "validate_editor", ticket}, options);
+    const route = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "validate_editor", ticket}, options)
+      .catch(() => null);
     if (!route?.ok || !validRecipients(route.recipients) ||
         route.recipients.length !== request.fingerprints.length) return {ok: false, error: "compose_changed"};
     if (prefs.ownKey) {
@@ -103,12 +104,35 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     if (!bounded(result.text) || !/^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----\n?$/.test(result.text)) {
       return {ok: false, error: "invalid_armor"};
     }
-    // The content script receives only the completed armor.
-    const delivered = await PGP.call(api.tabs, "sendMessage", request.tab,
-      {op: "sealed", ticket, text: result.text}, options);
-    if (!delivered?.ok) return {ok: false, error: "compose_changed"};
-    await sessionCall("remove", bindingKey(ticket));
-    return {ok: true};
+    // Send only completed armor to the original Gmail document.
+    try {
+      const delivered = await PGP.call(api.tabs, "sendMessage", request.tab,
+        {op: "sealed", ticket, text: result.text}, options);
+      if (!delivered?.ok) return {ok: false, error: delivered?.error ?? "armor_insertion_failed"};
+    } catch {
+      return {ok: false, error: "armor_insertion_failed"};
+    }
+    try {
+      const tab = await PGP.call(api.tabs, "update", request.tab, {active: true});
+      await PGP.call(api.windows, "update", tab.windowId, {focused: true});
+    } catch {
+      return {ok: false, error: "gmail_tab_activation_failed"};
+    }
+    try {
+      const ready = await PGP.call(api.tabs, "sendMessage", request.tab, {op: "editor_ready", ticket}, options);
+      if (!ready?.ok) return {ok: false, error: "compose_changed"};
+    } catch {
+      return {ok: false, error: "compose_changed"};
+    }
+    return closeEditor(owner);
+  }
+  async function closeEditor(owner) {
+    try {
+      await PGP.call(api.tabs, "remove", owner);
+      return {ok: true};
+    } catch {
+      return {ok: false, error: "editor_close_failed"};
+    }
   }
   async function handle(request, sender) {
     if (sender.id !== api.runtime.id || !request || typeof request !== "object") return {ok: false};
@@ -149,13 +173,16 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
         return native({op: request.op, text: request.text});
       }
       if (editor && request.op === "list_public_keys") return native({op: "list_public_keys"});
-      if (!editor || request.op !== "seal" || !bounded(request.text) || sealing.has(ticket) ||
+      if (editor && request.op === "close_editor" && binding.completed) return closeEditor(owner);
+      if (!editor || binding.completed || request.op !== "seal" || !bounded(request.text) || sealing.has(ticket) ||
           request.tab !== binding.tab || !Array.isArray(request.fingerprints) ||
           request.fingerprints.length < 1 || request.fingerprints.length > 31 ||
           !request.fingerprints.every(fp)) return {ok: false};
       sealing.add(ticket);
       try {
-        return await seal(request, prefs, ticket);
+        const result = await seal(request, prefs, ticket, owner);
+        if (result.error === "editor_close_failed") await sessionCall("set", {[key]: {...binding, completed: true}});
+        return result;
       } finally {
         sealing.delete(ticket);
       }
@@ -175,8 +202,11 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       return open("viewer", request.ticket, {text: request.text, language: prefs.language});
     }
     if (request.op === "open_editor" && validRecipients(request.recipients)) {
+      const mode = request.signatureMode;
+      const signature = address(request.account) && ["normal", "signed", "encrypted"].includes(mode) ?
+        PGP.emailSignature(prefs, request.account, mode, request.reply !== false) : "";
       return open("editor", request.ticket, {tab: sender.tab.id, recipients: request.recipients,
-        language: prefs.language, ownKey: prefs.ownKey});
+        language: prefs.language, ownKey: prefs.ownKey, signature});
     }
     if (!bounded(request.text)) return {ok: false, error: "timeout_or_limit"};
     if (request.op === "verify") return native({op: "verify", text: request.text});

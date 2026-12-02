@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 experimental
+
+- Added local, opt-in email signatures for Gmail accounts and a shared default.
+- Added specific diagnostics for blocked protected editor opens and failed ciphertext transfers.
+- Verified ciphertext transfer now returns to the original Gmail tab and closes the protected editor. Sending remains manual and rechecks the original draft.
+- The extension continues to use Native Messaging Host 0.1.1.
+
 ## 0.1.1 · experimental
 
 - Compact per-block signature view sourced from GnuPG, with unsigned-text labels, original armor, signature metadata and isolated re-verification.

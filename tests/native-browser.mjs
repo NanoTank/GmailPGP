@@ -40,9 +40,8 @@ try {
   const worker = context.serviceWorkers()[0] ??
     await context.waitForEvent("serviceworker", {timeout: 10_000});
   const page = await context.newPage();
-  const version = await worker.evaluate(() => chrome.runtime.getManifest().version);
   await page.goto(new URL("options.html", worker.url()).href);
-  await page.getByText("GmailPGP Host " + version, {exact: false}).waitFor({timeout: 10_000});
+  await page.getByText("GmailPGP Host 0.1.1", {exact: false}).waitFor({timeout: 10_000});
   await page.getByText("Import public keys", {exact: true}).click();
   await page.locator("#importFile").setInputFiles({
     name: "fixture.asc", mimeType: "application/pgp-keys", buffer: Buffer.from(armor),
@@ -59,7 +58,99 @@ try {
   await page.getByRole("button", {name: "Confirm public key import"}).click();
   await page.getByText("Public keys imported.", {exact: true}).waitFor();
   await page.waitForFunction(() => document.querySelectorAll("#keys li").length === 1);
-  console.log("Chromium Native Messaging and public key import passed");
+  const localKeyring = ["--homedir", keys, "--no-options", "--batch"];
+  command("gpg", [...localKeyring, "--pinentry-mode", "loopback", "--passphrase", "",
+    "--quick-generate-key", "Protected fixture <protected@example.invalid>", "rsa2048", "sign,encr", "0"]);
+  const listing = command("gpg", [...localKeyring, "--with-colons", "--list-secret-keys", "protected@example.invalid"]);
+  const fingerprint = listing.split("\n").find(line => line.startsWith("fpr:")).split(":")[9];
+  const signature = "Grüße 🙂\n\nhttps://example.invalid/";
+  const settings = page.locator("#emailSignatures");
+  const saveSignature = settings.getByRole("button", {name: "Save email signatures"});
+  assert.equal(await settings.locator("#signature-encrypted").isChecked(), false);
+  await settings.locator("#signatureAddress").fill("fallback-test@example.invalid");
+  await settings.locator("#signatureText").fill("Another account");
+  await saveSignature.click();
+  await settings.getByText("Email signatures saved.").waitFor();
+  await settings.locator("#signatureAddress").fill("protected@example.invalid");
+  await settings.locator("#signatureText").fill(signature);
+  await settings.locator("#signature-encrypted").check();
+  await saveSignature.click();
+  await page.waitForFunction(() => document.getElementById("signatureAccount").value === "protected@example.invalid");
+  await settings.locator("#signatureAccount").selectOption("fallback-test@example.invalid");
+  assert.equal(await settings.locator("#signatureText").inputValue(), "Another account");
+  await worker.evaluate(async fingerprint => {
+    await chrome.storage.local.set({enabled: true, sign: true, encrypt: true,
+      accounts: {"protected@example.invalid": fingerprint}});
+  }, fingerprint);
+
+  const otherTabs = await worker.evaluate(async () => (await chrome.tabs.query({})).map(tab => tab.id));
+  const gmail = await context.newPage();
+  const gmailId = await worker.evaluate(async ids => (await chrome.tabs.query({})).find(tab => !ids.includes(tab.id)).id, otherTabs);
+  const address = "https://mail.google.com/mail/u/0/";
+  await context.route(address, route => route.fulfill({contentType: "text/html; charset=utf-8", body: `
+    <!doctype html>
+    <a href="https://accounts.google.com/SignOutOptions" aria-label="protected@example.invalid">Account</a>
+    <div role="dialog">
+      <span email="protected@example.invalid">Recipient</span>
+      <div role="textbox" contenteditable="true"></div>
+      <div role="toolbar"><button aria-label="Send">Send</button></div>
+    </div>
+    <script>
+      window.inputs = [];
+      window.sends = [];
+      const body = document.querySelector('[role=textbox]');
+      body.addEventListener('input', () => {
+        inputs.push(body.innerText);
+        if (window.damageArmor) {
+          window.damageArmor = false;
+          body.append('changed');
+        }
+      });
+      document.querySelector('button').addEventListener('click', () => sends.push(body.innerText));
+    </script>`}));
+  await gmail.goto(address);
+  const gmailBody = gmail.getByRole("textbox");
+  const gmailSend = gmail.getByRole("button", {name: "Send", exact: true});
+  const openProtected = async () => {
+    const [editor] = await Promise.all([context.waitForEvent("page"), gmailSend.click()]);
+    await editor.getByRole("textbox", {name: "Private plain text"}).waitFor();
+    return editor;
+  };
+  const canceled = await openProtected();
+  assert.equal(await canceled.locator("#body").inputValue(), "\n\n" + signature);
+  await canceled.locator("#body").fill("Canceled private text");
+  await canceled.close();
+  assert.equal(await gmailBody.innerText(), "");
+  const protectedTab = await openProtected();
+  const cleartext = "Private body\n\n" + signature + "\nEdited";
+  await protectedTab.locator("#body").fill(cleartext);
+  await protectedTab.locator("#recipients select").selectOption(fingerprint);
+  await protectedTab.locator("#confirmed").check();
+  await gmail.evaluate(() => { window.damageArmor = true; });
+  const encrypt = protectedTab.getByRole("button", {name: "Encrypt for this draft"});
+  await encrypt.click();
+  await protectedTab.getByText("GmailPGP could not insert and verify the ciphertext", {exact: false}).waitFor();
+  assert.equal(await protectedTab.locator("#body").inputValue(), cleartext);
+  assert.equal(await gmailBody.innerText(), "");
+  await Promise.all([protectedTab.waitForEvent("close"), encrypt.click()]);
+  assert.deepEqual(await worker.evaluate(async () => (await chrome.tabs.query({active: true})).map(tab => tab.id)), [gmailId]);
+  const ciphertext = await gmailBody.innerText();
+  assert.match(ciphertext, /^-----BEGIN PGP MESSAGE-----\n/);
+  const decrypted = spawnSync("gpg", [...localKeyring, "--decrypt"], {cwd: project, env, input: ciphertext + "\n", encoding: "utf8"});
+  assert.equal(decrypted.status, 0);
+  assert.equal(decrypted.stdout, cleartext);
+  assert.match(decrypted.stderr, /Good signature/);
+  const exposure = await gmail.evaluate(() => ({inputs: window.inputs, sends: window.sends}));
+  assert.deepEqual(exposure.sends, []);
+  assert.ok(exposure.inputs.every(input => !input || input.startsWith("-----BEGIN PGP MESSAGE-----")));
+  assert.ok(exposure.inputs.every(input => !input.includes("Private body") && !input.includes("Grüße")));
+  await gmail.locator("a").evaluate(node => node.setAttribute("aria-label", "other@example.invalid"));
+  await gmailSend.click();
+  assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  await gmail.locator("a").evaluate(node => node.setAttribute("aria-label", "protected@example.invalid"));
+  await gmailSend.click();
+  assert.deepEqual(await gmail.evaluate(() => window.sends), [ciphertext]);
+  console.log("Chromium Native Messaging, public key import and protected handoff passed");
 } finally {
   try {
     await context?.close();

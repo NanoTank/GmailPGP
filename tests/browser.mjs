@@ -15,13 +15,16 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await page.goto("file://" + fixture);
     await page.evaluate(({fingerprint, signed}) => {
       const fixtureState = {calls: [], sent: [], failure: false, hold: null, holdNext: false, holdVerify: false, invalid: false, invalidIncoming: false};
+      fixtureState.refreshes = [];
+      fixtureState.refresh = (...args) => fixtureState.refreshes.forEach(listener => listener(...args));
       window.fixtureState = fixtureState;
       window.browser = {
-        storage: {local: {get: async defaults => ({...defaults, enabled: true}), set: async () => {}},
-          onChanged: {addListener() {}}},
+        storage: {local: {get: async defaults => ({...defaults, enabled: true, ...fixtureState.prefs}), set: async () => {}},
+          onChanged: {addListener(listener) { fixtureState.refreshes.push(listener); }}},
         i18n: {getUILanguage: () => "en"},
         runtime: {id: "fixture", onMessage: {addListener(handler) { fixtureState.listener = handler; }}, async sendMessage(message) {
           fixtureState.calls.push(message);
+          if (message.op === "open_editor" && fixtureState.editorError) return {ok: false, error: fixtureState.editorError};
           if (["open_editor", "open_viewer"].includes(message.op)) return {ok: true};
           if (message.op === "verify") {
             const inserted = document.querySelector('#compose [role="textbox"]').innerText.startsWith("-----BEGIN PGP SIGNED MESSAGE-----");
@@ -31,7 +34,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
             }
             const second = message.text.includes("Second <b>literal</b>");
             const invalid = (fixtureState.invalid && inserted) || (fixtureState.invalidIncoming && second);
-            return {ok: true, covered: second ? "Second <b>literal</b>" : "Hello Grüße 🙂",
+            return {ok: true, covered: fixtureState.signatureCoverage ?? (second ? "Second <b>literal</b>" : "Hello Grüße 🙂"),
               signatures: [{state: invalid ? "bad_signature" : "valid",
               fingerprint, timestamp: "1700000000", algorithm: "22", trust: "fully", uids: [{value: "Fixture <fixture@example.invalid>", validity: "f"}]}]};
           }
@@ -40,7 +43,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
             await new Promise(resolve => { fixtureState.hold = resolve; });
           }
           if (fixtureState.failure) return {ok: false, error: "operation_failed"};
-          return {ok: true, text: signed + "\n", signer: fingerprint};
+          return {ok: true, text: signed.replace("Hello Grüße 🙂", () => fixtureState.signatureCoverage ?? "Hello Grüße 🙂") + "\n", signer: fingerprint};
         }},
       };
       document.addEventListener("click", event => {
@@ -239,22 +242,34 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await reply.getByText("Write the message in the protected tab.").waitFor();
     await reply.getByRole("textbox", {name: "Message Body", exact: true}).pressSequentially("secret");
     assert.equal(await reply.getByRole("textbox", {name: "Message Body", exact: true}).innerText(), "");
-    const route = await page.evaluate(ciphertext => {
+    const deliver = (op, text) => page.evaluate(({op, text}) => {
       const session = window.fixtureState.calls.findLast(message => message.op === "open_editor");
       let reply;
-      window.fixtureState.listener({op: "sealed", ticket: session.ticket, text: ciphertext},
+      window.fixtureState.listener({op, ticket: session.ticket, text},
         {id: "fixture"}, value => { reply = value; });
       return {session, reply};
-    }, ciphertext);
+    }, {op, text});
+    const route = await deliver("sealed", ciphertext);
     assert.deepEqual(route.session.recipients, ["fixture@example.invalid"]);
     assert.equal(route.session.text, undefined);
     assert.equal(route.reply.ok, true);
-    // Exercise the common text-node fallback when the native insertion is unavailable.
-    await page.evaluate(() => { document.execCommand = () => false; });
-    await reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true}).click();
+    const replyBody = reply.getByRole("textbox", {name: "Message Body", exact: true});
+    const replySend = reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true});
+    assert.equal(await replyBody.innerText(), ciphertext);
+    await replySend.click();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
+    assert.equal((await deliver("editor_ready")).reply.ok, true);
+    await reply.locator("[email]").evaluate(node => node.setAttribute("email", "changed@example.invalid"));
+    await replySend.click();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
+    await reply.locator("[email]").evaluate(node => node.setAttribute("email", "fixture@example.invalid"));
+    await replyBody.evaluate(node => node.append("changed"));
+    await replySend.click();
+    assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
+    await replyBody.evaluate(node => node.lastChild.remove());
+    await replySend.click();
     await page.waitForFunction(() => window.fixtureState.sent.length === 3);
     assert.deepEqual(await page.evaluate(() => window.fixtureState.sent), [sent, "Reply", ciphertext]);
-    await page.evaluate(() => { document.execCommand = window.fixtureState.execCommand; });
     await page.evaluate(() => {
       const replacement = document.querySelector("#compose").cloneNode(true);
       replacement.id = "rich";
@@ -283,6 +298,144 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await richSend.click();
     await rich.getByRole("button", {name: "Convert and send signed"}).click();
     await page.waitForFunction(() => window.fixtureState.sent.length === 4);
+    const signature = "Grüße 🙂\n\nhttps://example.invalid/";
+    await page.evaluate(signature => {
+      const account = document.createElement("a");
+      account.id = "gmail-account";
+      account.href = "https://accounts.google.com/SignOutOptions";
+      account.setAttribute("aria-label", "first@example.invalid");
+      document.body.append(account);
+      window.fixtureState.prefs = {sign: false, emailSignatures: {normal: true, signed: true, encrypted: true, replies: false,
+        byAccount: {"first@example.invalid": signature}, fallback: "Default signature"}};
+      window.fixtureState.refresh({emailSignatures: {}}, "local");
+    }, signature);
+    const draft = async (id, html = "", mode = "") => {
+      await page.evaluate(({id, html, mode}) => {
+        const node = document.createElement("div");
+        node.id = id;
+        node.setAttribute("role", "dialog");
+        node.innerHTML = '<div contenteditable="true" role="textbox"></div><div role="toolbar"><button aria-label="Send">Send</button></div>';
+        node.querySelector("[role=textbox]").innerHTML = html;
+        if (mode) node.querySelector("[role=toolbar]").dataset.composeMode = mode;
+        document.body.append(node);
+      }, {id, html, mode});
+      const root = page.locator("#" + id);
+      await root.getByRole("checkbox", {name: "Sign", exact: true}).waitFor();
+      return root;
+    };
+    const normal = await draft("normal", "Message text");
+    const normalBody = normal.getByRole("textbox");
+    assert.match(await normalBody.innerText(), /Grüße/);
+    assert.ok((await normalBody.innerText()).trimEnd().endsWith(signature), JSON.stringify(await normalBody.innerText()));
+    await normalBody.locator("div").evaluate(node => { node.textContent = "Edited signature"; });
+    await normal.evaluate(node => node.prepend(document.createElement("span")));
+    assert.match(await normalBody.innerText(), /Edited signature$/);
+    await normalBody.locator("div").evaluate(node => node.remove());
+    await normal.evaluate(node => node.prepend(document.createElement("span")));
+    assert.equal(await normalBody.innerText(), "Message text");
+    const duplicate = await draft("duplicate", "<div>Grüße 🙂<br><br>https://example.invalid/</div>");
+    assert.equal(await duplicate.getByRole("textbox").locator("div").count(), 1);
+    const ignoredReply = await draft("ignoredReply", "Reply<blockquote>Original</blockquote>", "reply");
+    assert.match(await ignoredReply.getByRole("textbox").innerText(), /^Reply\s+Original$/);
+    await page.evaluate(() => {
+      window.fixtureState.prefs.emailSignatures.replies = true;
+      window.fixtureState.refresh({emailSignatures: {}}, "local");
+    });
+    const forward = await draft("forward", "Forward<blockquote>Original</blockquote>", "forward");
+    const forwarded = await forward.getByRole("textbox").innerText();
+    assert.ok(forwarded.indexOf(signature) > 0 && forwarded.indexOf(signature) < forwarded.indexOf("Original"));
+    await page.evaluate(() => {
+      window.fixtureState.prefs.emailSignatures.normal = false;
+      window.fixtureState.refresh({emailSignatures: {}}, "local");
+    });
+    const signedDraft = await draft("signedDraft", "Signed body");
+    assert.equal(await signedDraft.getByRole("textbox").innerText(), "Signed body");
+    await signedDraft.getByRole("checkbox", {name: "Sign", exact: true}).check();
+    const covered = await signedDraft.getByRole("textbox").innerText();
+    await page.evaluate(value => { window.fixtureState.signatureCoverage = value; }, covered);
+    await signedDraft.getByRole("button", {name: "Send", exact: true}).click();
+    await page.waitForFunction(() => window.fixtureState.sent.length === 5);
+    assert.equal(await page.evaluate(() => window.fixtureState.calls.findLast(message => message.op === "sign").text), covered);
+    assert.ok(covered.endsWith(signature));
+
+    await page.evaluate(() => {
+      window.fixtureState.prefs.emailSignatures.normal = true;
+      window.fixtureState.refresh({emailSignatures: {}}, "local");
+    });
+    const switchDraft = await draft("switchDraft");
+    const switchBody = switchDraft.getByRole("textbox");
+    const encryptToggle = switchDraft.getByRole("checkbox", {name: "Encrypt", exact: true});
+    const send = switchDraft.getByRole("button", {name: "Send", exact: true});
+    await encryptToggle.check();
+    await switchDraft.getByText("Show the Gmail recipient fields", {exact: false}).waitFor();
+    await switchDraft.evaluate(root => {
+      const input = document.createElement("input");
+      input.name = "to";
+      root.prepend(input);
+    });
+    await send.click();
+    await switchDraft.getByText("Enter and confirm at least one recipient in Gmail.").waitFor();
+    await switchDraft.locator("[name=to]").fill("peer@example.invalid");
+    await send.click();
+    await switchDraft.getByText("Confirm the typed recipient", {exact: false}).waitFor();
+    await switchDraft.locator("[name=to]").evaluate(node => { node.value = ""; node.hidden = true; });
+    await send.click();
+    await switchDraft.getByText("Show the Gmail recipient fields", {exact: false}).waitFor();
+    await switchDraft.evaluate(root => {
+      const recipient = document.createElement("span");
+      recipient.setAttribute("email", "peer@example.invalid");
+      recipient.textContent = "Peer";
+      root.prepend(recipient);
+      const attachment = document.createElement("a");
+      attachment.dataset.attachmentId = "fixture";
+      root.prepend(attachment);
+    });
+    await send.click();
+    await switchDraft.getByText("Remove all attachments", {exact: false}).waitFor();
+    await switchDraft.locator("[data-attachment-id]").evaluate(node => node.remove());
+    page.once("dialog", dialog => { assert.match(dialog.message(), /saved by Google/); return dialog.dismiss(); });
+    await send.click();
+    assert.ok((await switchBody.innerText()).endsWith(signature));
+    page.once("dialog", dialog => dialog.accept());
+    await send.click();
+    await switchDraft.getByText("Write the message in the protected tab.").waitFor();
+    assert.equal(await switchBody.innerText(), "");
+    const latestOpen = () => page.evaluate(() => window.fixtureState.calls.findLast(message => message.op === "open_editor"));
+    assert.equal((await latestOpen()).signatureMode, "normal");
+    assert.equal((await latestOpen()).text, undefined);
+    await encryptToggle.uncheck();
+    assert.equal(await switchBody.innerText(), "");
+
+    await page.evaluate(() => {
+      document.querySelector("#gmail-account").setAttribute("aria-label", "second@example.invalid");
+      window.fixtureState.prefs.encrypt = true;
+      window.fixtureState.refresh({emailSignatures: {}, encrypt: {}}, "local");
+    });
+    const encrypted = await draft("encrypted", '<div class="gmail_signature">Gmail signature</div>');
+    const encryptedBody = encrypted.getByRole("textbox");
+    const encryptedSend = encrypted.getByRole("button", {name: "Send", exact: true});
+    await encryptedSend.click();
+    await encrypted.getByText("automatic Gmail signature", {exact: false}).waitFor();
+    assert.equal(await encryptedBody.innerText(), "Gmail signature");
+    await encryptedBody.evaluate(node => { node.textContent = "Existing text"; });
+    await encryptedSend.click();
+    await encrypted.getByText("The Gmail message body must be empty", {exact: false}).waitFor();
+    await encrypted.evaluate(root => {
+      root.querySelector("[role=textbox]").replaceChildren();
+      const recipient = document.createElement("span");
+      recipient.setAttribute("email", "peer@example.invalid");
+      recipient.textContent = "Peer";
+      root.prepend(recipient);
+    });
+    await page.evaluate(() => { window.fixtureState.editorError = "browser_error"; });
+    await encryptedSend.click();
+    await encrypted.getByText("Could not open the protected editor", {exact: false}).waitFor();
+    await page.evaluate(() => { window.fixtureState.editorError = "host_unavailable"; });
+    await encryptedSend.click();
+    await encrypted.getByText("Could not connect to the Native Messaging Host", {exact: false}).waitFor();
+    assert.equal((await latestOpen()).account, "second@example.invalid");
+    assert.equal((await latestOpen()).signatureMode, "encrypted");
+    assert.equal(await encryptedBody.innerText(), "");
     console.log(name + " DOM fixture passed");
   } finally {
     await browser.close();

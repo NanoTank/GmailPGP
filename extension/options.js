@@ -7,6 +7,18 @@
     compact: ["Show valid signed blocks in compact form", "Gültig signierte PGP-Blöcke kompakt darstellen"],
     autoPlain: ["Automatically convert supported rich-text drafts to plain text when signing",
       "Unterstützte formatierte Entwürfe beim Signieren automatisch in Klartext umwandeln"],
+    emailSignatures: ["Email signatures", "E-Mail-Signaturen"],
+    signatureHint: ["Signatures are stored locally in this browser. Turn off Gmail’s automatic signature to avoid duplicates.",
+      "Signaturen werden lokal in diesem Browser gespeichert. Deaktiviere die automatische Gmail-Signatur, um doppelte Signaturen zu vermeiden."],
+    signatureDefault: ["Default signature for accounts without their own", "Standardsignatur für Konten ohne eigene Signatur"],
+    signatureAccount: ["Saved account signatures", "Gespeicherte Kontosignaturen"],
+    signatureText: ["Personal signature for this account", "Persönliche Signatur für dieses Konto"],
+    signatureDelete: ["Save with an empty personal signature to remove the account entry.", "Speichere mit leerer persönlicher Signatur, um den Kontoeintrag zu entfernen."],
+    signatureNormal: ["Insert in emails without PGP", "In E-Mails ohne PGP einfügen"],
+    signatureSigned: ["Insert in PGP-signed emails", "In PGP-signierten E-Mails einfügen"],
+    signatureEncrypted: ["Insert in PGP-encrypted emails, including signed and encrypted emails", "In PGP-verschlüsselten E-Mails einfügen, auch wenn sie zusätzlich signiert werden"],
+    signatureReplies: ["Also insert in replies and forwards", "Auch in Antworten und Weiterleitungen einfügen"],
+    signatureSave: ["Save email signatures", "E-Mail-Signaturen speichern"],
     diagnosis: ["Connection and diagnostics", "Verbindung und Diagnose"],
     diagnosticsHint: ["Open Structural diagnostics in a draft when Gmail changes the inserted block. Share only the displayed categories and counts.",
       "Wenn Gmail den eingefügten Block ändert, öffne die Strukturdiagnose im Entwurf. Teile nur die angezeigten Kategorien und Zahlen."],
@@ -57,6 +69,55 @@
     select.add(option);
     return option;
   }
+  let signatures = prefs.emailSignatures ?? PGP.defaults.emailSignatures;
+  const signatureModes = ["normal", "signed", "encrypted", "replies"];
+  const signatureAccount = $("signatureAccount");
+  function listSignatureAccounts(selection = "") {
+    signatureAccount.replaceChildren();
+    add(signatureAccount, "", t("New account", "Neues Konto"));
+    for (const address of Object.keys(signatures.byAccount).sort()) add(signatureAccount, address, address);
+    signatureAccount.value = selection;
+  }
+  const signatureAddress = $("signatureAddress");
+  const signatureText = $("signatureText");
+  signatureAccount.addEventListener("change", () => {
+    signatureAddress.value = signatureAccount.value;
+    signatureText.value = signatures.byAccount[signatureAccount.value] ?? "";
+  });
+  signatureAddress.addEventListener("input", () => {
+    const address = signatureAddress.value.trim().toLowerCase();
+    signatureAccount.value = Object.hasOwn(signatures.byAccount, address) ? address : "";
+    signatureText.value = signatures.byAccount[address] ?? "";
+  });
+  $("signatureDefault").value = signatures.fallback;
+  for (const mode of signatureModes) $("signature-" + mode).checked = signatures[mode];
+  listSignatureAccounts();
+  $("language").addEventListener("change", () => listSignatureAccounts(signatureAccount.value));
+  $("emailSignatures").addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = $("emailSignatures").querySelector("button");
+    const address = signatureAddress.value.trim().toLowerCase();
+    if (!address && signatureText.value.trim()) {
+      $("signatureStatus").textContent = t("Enter the Gmail account address.", "Gib die Gmail-Kontoadresse ein.");
+      return;
+    }
+    const byAccount = {...signatures.byAccount};
+    if (address && signatureText.value.trim()) byAccount[address] = signatureText.value;
+    else if (address) delete byAccount[address];
+    const updated = {byAccount, fallback: $("signatureDefault").value,
+      ...Object.fromEntries(signatureModes.map(mode => [mode, $("signature-" + mode).checked]))};
+    button.disabled = true;
+    try {
+      await call(api.storage.local, "set", {emailSignatures: updated});
+      signatures = updated;
+      listSignatureAccounts(address);
+      $("signatureStatus").textContent = t("Email signatures saved.", "E-Mail-Signaturen gespeichert.");
+    } catch {
+      $("signatureStatus").textContent = error($("language").value);
+    } finally {
+      button.disabled = false;
+    }
+  });
   function fill(select, current, usage = "s") {
     const choices = new Set();
     select.replaceChildren();

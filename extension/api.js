@@ -8,7 +8,14 @@ globalThis.PGP = (() => {
       else resolve(value);
     }));
   const defaults = Object.freeze({enabled: false, sign: true, encrypt: false, ownKey: "", verify: true, compact: true, autoPlain: false, remember: false,
-    lastSign: true, lastEncrypt: false, language: "auto", signer: "", accounts: {}});
+    lastSign: true, lastEncrypt: false, language: "auto", signer: "", accounts: {},
+    emailSignatures: {byAccount: {}, fallback: "", normal: false, signed: false, encrypted: false, replies: false}});
+  function emailSignature(prefs, account, mode, reply) {
+    const config = prefs.emailSignatures;
+    if (!account || !config || config[mode] !== true || (reply && config.replies !== true)) return "";
+    const value = Object.hasOwn(config.byAccount ?? {}, account) ? config.byAccount[account] : config.fallback;
+    return typeof value === "string" && value.trim() ? value.replace(/\r\n?/g, "\n") : "";
+  }
   const settings = () => call(api.storage.local, "get", defaults);
   const request = message => call(api.runtime, "sendMessage", message);
   const fp = value => typeof value === "string" && /^(?:[A-F0-9]{40}|[A-F0-9]{64})$/.test(value);
@@ -18,7 +25,15 @@ globalThis.PGP = (() => {
   const error = (language, code) => {
     const labels = {
       session_expired: ["Protected session expired. Reopen it from Gmail.", "Geschützte Sitzung abgelaufen. Erneut aus Gmail öffnen."],
-      host_unavailable: ["Native host unavailable. Check installation.", "Native Host nicht erreichbar. Installation prüfen."],
+      host_unavailable: ["Could not connect to the Native Messaging Host. Check installation.", "Verbindung zum Native Messaging Host fehlgeschlagen. Prüfe die Installation."],
+      compose_changed: ["The original Gmail draft changed or closed. Open a protected editor from the correct draft.",
+        "Der ursprüngliche Gmail-Entwurf wurde geändert oder geschlossen. Öffne den geschützten Editor aus dem richtigen Entwurf."],
+      armor_insertion_failed: ["GmailPGP could not insert and verify the ciphertext in the original Gmail draft.",
+        "GmailPGP konnte das Chiffrat im ursprünglichen Gmail-Entwurf nicht einfügen und prüfen."],
+      gmail_tab_activation_failed: ["Could not switch to the original Gmail tab. Retry the transfer from this editor.",
+        "Wechsel zum ursprünglichen Gmail-Tab fehlgeschlagen. Wiederhole die Übernahme aus diesem Editor."],
+      editor_close_failed: ["The ciphertext is ready in Gmail. The protected tab could not be closed.",
+        "Das Chiffrat ist in Gmail bereit. Der geschützte Tab konnte nicht geschlossen werden."],
       gpg_missing: ["GnuPG unavailable.", "GnuPG nicht verfügbar."],
       gpg_version: ["GnuPG 2.4 or newer is required.", "GnuPG ab 2.4 ist erforderlich."],
       timeout_or_limit: ["Operation timed out or exceeded a size limit.", "Zeit- oder Größenlimit überschritten."],
@@ -59,5 +74,5 @@ globalThis.PGP = (() => {
       [t("Local GnuPG trust", "Lokales GnuPG-Vertrauen"), t(...(trust[signature.trust] ?? trust.unknown))],
     ].filter(([, value]) => value).map(([label, value]) => label + " · " + value).join("\n");
   }
-  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults};
+  return {uidEmail, usablePart, signatureDetails, api, call, settings, request, fp, text, error, defaults, emailSignature};
 })();

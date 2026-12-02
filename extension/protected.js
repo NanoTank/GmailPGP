@@ -18,9 +18,14 @@
   }
   const session = ready.data;
   const choices = [];
+  let completed = false;
   if (editor) {
     set("privacy", t("Only the encrypted body goes to Gmail. Subject, addressing and other metadata remain visible. Gmail attachments are unencrypted and blocked when detected.",
       "Nur der verschlüsselte Nachrichtentext geht an Gmail. Betreff, Adressen und weitere Metadaten bleiben sichtbar. Gmail-Anhänge sind unverschlüsselt und werden blockiert, wenn sie erkannt werden."));
+    if (session.signature) {
+      $("body").value = "\n\n" + session.signature;
+      $("body").setSelectionRange(0, 0);
+    }
     set("label", t("Private plain text", "Vertraulicher Klartext"));
     set("confirm-label", t("I checked each full fingerprint independently and confirmed that the Gmail draft has no attachments.",
       "Ich habe jeden vollständigen Fingerabdruck unabhängig geprüft und bestätigt, dass der Gmail-Entwurf keine Anhänge hat."));
@@ -61,7 +66,7 @@
   form.hidden = false;
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (!event.isTrusted || $("submit").disabled || (editor && !$("confirmed").checked)) return;
+    if (!event.isTrusted || $("submit").disabled || (editor && !completed && !$("confirmed").checked)) return;
     $("submit").disabled = true;
     if (editor) {
       $("body").readOnly = true;
@@ -70,13 +75,15 @@
     }
     set("status", t("Working locally. Check Pinentry if prompted.", "Lokale Verarbeitung läuft. Bei einer Abfrage Pinentry beachten."));
     try {
-      const response = await request(editor
+      const response = await request(completed ? {op: "close_editor"} : editor
         ? {op: "seal", tab: session.tab, fingerprints: choices.map(select => select.value), text: $("body").value}
         : {op: verify ? "verify" : "decrypt", text: session.text});
       if (!response?.ok) {
-        set("status", response?.error === "compose_changed"
-          ? t("Gmail draft changed. Reopen the protected editor from Gmail.", "Gmail-Entwurf geändert. Geschützten Editor erneut aus Gmail öffnen.")
-          : error(language, response?.error));
+        if (response?.error === "editor_close_failed") {
+          completed = true;
+          set("submit", t("Close protected editor", "Geschützten Editor schließen"));
+        }
+        set("status", error(language, response?.error));
         return;
       }
       form.hidden = true;
@@ -120,7 +127,7 @@
       set("status", error(language, "host_unavailable"));
     } finally {
       $("submit").disabled = false;
-      if (editor) {
+      if (editor && !completed) {
         $("body").readOnly = false;
         $("confirmed").disabled = false;
         for (const select of choices) select.disabled = false;

@@ -24,14 +24,36 @@ globalThis.fixtureOutcome = "pending";
   check((await call({op: "verify", text: "body"})).ok, "fresh port on retry");
 
   const editor = {id, tab: {id: 55}, url: browser.runtime.getURL("editor.html#" + abc)};
-  check((await call({op: "open_editor", ticket: abc, recipients: ["peer@example.invalid"]})).ok, "open extension editor");
+  check((await call({op: "open_editor", ticket: abc, recipients: ["peer@example.invalid"],
+    signatureMode: "encrypted", account: "test@example.invalid", reply: false})).ok, "open extension editor");
   const session = await call({op: "initialize"}, editor);
   check(session.ok && session.data.tab === 11 && !Object.hasOwn(session.data, "text"), "no Gmail text in editor initialization");
+  check(session.data.signature === "Grüße 🙂\n\nhttps://example.invalid", "account-specific protected signature");
+  check(PGP.emailSignature(await PGP.settings(), "other@example.invalid", "normal", false) === "Default", "fallback");
+  check(!PGP.emailSignature(await PGP.settings(), "other@example.invalid", "signed", true), "reply opt-in");
+  check(!PGP.emailSignature(PGP.defaults, "test@example.invalid", "normal", false), "opt-in defaults");
   check(!(await call({op: "initialize"}, editor)).ok, "one-shot initialization");
   check(!(await call({op: "seal", tab: 21, text: "cleartext", fingerprints: [fingerprint]}, editor)).ok,
     "reject invalid compose route");
-  check((await call({op: "seal", tab: 11, text: "cleartext", fingerprints: [fingerprint]}, editor)).ok, "seal and relay");
-  check(fixture.delivery.at(-1).message.text === armor, "only armor returned to Gmail");
+  const seal = () => call({op: "seal", tab: 11, text: "cleartext\n\n" + session.data.signature, fingerprints: [fingerprint]}, editor);
+  fixture.insertionFails = true;
+  check((await seal()).error === "armor_insertion_failed" && fixture.handoff.at(-1)[0] === "sealed",
+    "failed insertion keeps editor open");
+  fixture.insertionFails = false;
+  fixture.activationFails = true;
+  check((await seal()).error === "gmail_tab_activation_failed" && fixture.handoff.at(-1)[0] === "activate",
+    "failed activation keeps editor open");
+  fixture.activationFails = false;
+  fixture.closeFails = true;
+  check((await seal()).error === "editor_close_failed", "failed close preserves editor");
+  check(fixture.handoff.slice(-5).map(action => action[0]).join(",") === "sealed,activate,focus,editor_ready,close",
+    "verify insertion, activate Gmail, confirm route again and close editor in order");
+  check(fixture.delivery.every(({message}) => message.op === "sealed" ? message.text === armor : !Object.hasOwn(message, "text")),
+    "Gmail receives only ciphertext");
+  check(fixture.native.at(-1).op === "sign_and_encrypt" && fixture.native.at(-1).text.endsWith(session.data.signature),
+    "sign and encrypt the full private body including the signature");
+  fixture.closeFails = false;
+  check((await call({op: "close_editor"}, editor)).ok, "retry closing after confirmed delivery");
   const viewer = {id, tab: {id: 55}, url: browser.runtime.getURL("viewer.html#" + abc)};
   check((await call({op: "open_viewer", text: armor, ticket: abc})).ok, "opens isolated viewer");
   check(!(await call({op: "decrypt", text: armor}, viewer)).ok, "must initialize viewer");

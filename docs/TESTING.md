@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 0.1.2 regression coverage
+
+The Chromium and Firefox fixtures cover automatic signatures, reply and forward placement, duplicate prevention, user edits and removal, conversion confirmation, recipient and draft diagnostics, and manual send after ciphertext verification. The Chromium Native Messaging integration exercises a failed insertion and retry, tab activation and closing, cancellation, local sign-and-encrypt and independent decryption. Gmail is simulated with a local fixture for these automated tests. Live Gmail acceptance for 0.1.2 remains separate.
+
 ## 0.1.1 automated results
 
 The Linux native suite used GnuPG 2.4.8 and isolated keyrings. It covers signing, recipient and key constraints, multiple recipients, signed encryption, integrity gates, tampered AEAD, public-key preview and import rejection, native framing and reproducible packages. The Chromium and Firefox fixtures use simulated Gmail DOM and a mocked extension API; they do not represent live Gmail or actual browser-to-host registration.
