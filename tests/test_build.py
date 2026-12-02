@@ -32,8 +32,11 @@ class PackageTest(unittest.TestCase):
                 self.assertEqual(manifests[1]["background"], {"scripts": ["api.js", "background.js"]})
                 self.assertEqual(manifests[1]["browser_specific_settings"]["gecko"]["id"], GECKO)
                 self.assertRegex(chromium_id(), r"^[a-p]{32}$")
+                self.assertEqual(manifests[0]["side_panel"]["default_path"], "panel.html")
+                self.assertEqual(manifests[1]["sidebar_action"]["default_panel"], "panel.html")
                 for archive, manifest in zip((chrome, firefox), manifests):
-                    self.assertEqual(manifest["permissions"], ["nativeMessaging", "storage"])
+                    self.assertEqual(manifest["permissions"],
+                                     ["nativeMessaging", "storage"] + (["sidePanel"] if archive is chrome else []))
                     self.assertNotIn("web_accessible_resources", manifest)
                     self.assertNotIn("externally_connectable", manifest)
                     self.assertEqual(manifest["content_scripts"][0]["matches"], ["https://mail.google.com/mail/*"])
@@ -45,7 +48,7 @@ class PackageTest(unittest.TestCase):
                         self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
                         self.assertEqual(struct.unpack(">II", data[16:24]), (int(pixels), int(pixels)))
                     names = archive.namelist()
-                    for name in manifest["content_scripts"][0]["js"] + ["editor.html", "viewer.html"]:
+                    for name in manifest["content_scripts"][0]["js"] + ["editor.html", "viewer.html", "panel.html", "panel.js"]:
                         self.assertIn(name, names)
                     self.assertNotIn("chromium-key.txt", names)
             with tarfile.open(folder / "first" / packages[2]) as linux:

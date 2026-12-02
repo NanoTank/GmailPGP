@@ -22,9 +22,15 @@ To remove GmailPGP, remove the extension in the browser and run `./scripts/unins
 2. Update the extension files and reload the extension in the browser's extension manager. Use the same extension ID and browser profile to keep local settings. In Firefox, reload the temporary add-on from the 0.1.6 manifest.
 3. Reload Gmail and confirm that the settings show extension 0.1.6 and a working connection to host 0.1.1.
 
+## Protected editor and viewer
+
+GmailPGP prefers the native Side Panel in Chrome and Chromium and the extension sidebar in Firefox. Brave uses the Chromium interface when its build exposes it. If the browser declines to open the sidebar or the protected page cannot connect, GmailPGP opens a separate extension tab. Choose a permanent tab preference under **Open protected editor and viewer in**.
+
+The sidebar uses the same protected extension pages as the tab mode. Closing an editor discards its in-memory copy, including when you close the browser sidebar itself. Closing or switching away from a message clears its decrypted view. On browsers that cannot close the sidebar programmatically, it returns to its empty view after a successful transfer.
+
 ## Using 0.1.6
 
-In **Email signatures**, save plain-text signatures for individual Gmail accounts and optionally a shared default. Enable each message type you want and turn off Gmail's automatic signature to avoid duplicates. For encrypted mail, choose whether to append the signature in clear text, encrypt it with the message or omit it. Existing encrypted-signature settings retain their previous meaning. GmailPGP can move existing draft text into the protected editor with your approval. After encryption, GmailPGP verifies the inserted ciphertext, returns to Gmail and closes the protected tab. Review the draft and click **Send** manually.
+In **Email signatures**, save plain-text signatures for individual Gmail accounts and optionally a shared default. Enable each message type you want and turn off Gmail's automatic signature to avoid duplicates. For encrypted mail, choose whether to append the signature in clear text, encrypt it with the message or omit it. Existing encrypted-signature settings retain their previous meaning. GmailPGP can move existing draft text into the protected editor with your approval. After encryption, GmailPGP verifies the inserted ciphertext, returns to Gmail and clears or closes the protected surface. Review the draft and click **Send** manually.
 
 Valid signed blocks can show only the text returned by GnuPG. Expand the details for the original block extracted from Gmail, signature metadata and a fresh verification in a separate extension tab. Text between blocks is marked as unsigned. Verify sender identity separately from cryptographic validity.
 

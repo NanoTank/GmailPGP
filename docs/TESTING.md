@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 0.1.6 sidebar regression coverage
+
+The router tests exercise native sidebar launch, tab fallback, authenticated panel binding, rejection of mismatched tokens and tabs, revocation on source navigation, and the shared ciphertext handoff. Chromium and Firefox fixtures exercise multiple sidebar editors and clear the viewer on tab switches. The installed Chromium test opens both the native Side Panel and the tab fallback, checks message revocation and draft clearing in the panel, and retains real Native Messaging, GnuPG and extension reload coverage. Repeat desktop acceptance in Chrome, Firefox and Brave for browser-controlled sidebar placement and gesture availability.
+
 ## 0.1.5 regression coverage
 
 The browser fixtures exercise consent, transactional draft claim, signature recognition across node replacement, saved drafts with edited or removed signatures, attachment and recipient guards, suffix tampering, and an invalidated browser extension context. The Chromium Native Messaging integration covers all three signature modes, cancellation and retry, and independent verification of the signed and encrypted result. The public signature stays outside the verified block. The test only uses disposable local keys and an intercepted Gmail page.

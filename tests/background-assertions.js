@@ -74,5 +74,61 @@ globalThis.fixtureOutcome = "pending";
   check(Object.values(fixture.bindings).every(value => !Object.hasOwn(value, "text")), "only authorization metadata stored");
   check((await call({op: "decrypt", text: armor}, viewer)).text === "isolated plaintext", "only viewer can obtain plaintext");
   check(fixture.writes.length === 0, "no persistent message storage");
+  const source = {...gmail, tab: {id: 11, active: true, windowId: 7}};
+  const pending = [];
+  let receive, disconnect;
+  const panel = {
+    name: "protected-sidebar", sender: {id, url: browser.runtime.getURL("panel.html")},
+    onMessage: {addListener(callback) { receive = callback; }},
+    onDisconnect: {addListener(callback) { disconnect = callback; }},
+    postMessage(message) { pending.push(message); },
+  };
+  fixture.connect(panel);
+  await receive({op: "subscribe", windowId: 7, tab: 11});
+  const panelTicket = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  const openViewer = call({op: "open_viewer", text: armor, ticket: panelTicket, presentation: "sidebar"}, source);
+  while (!pending.length) await Promise.resolve();
+  const shown = pending[0];
+  const panelViewer = {id, url: browser.runtime.getURL("viewer.html#" + panelTicket + ":" + shown.token)};
+  check(fixture.panelOpened === 11 && shown.tab === 11 && shown.mode === "viewer", "sidebar opens in the source tab's window");
+  check(!Object.hasOwn(shown, "text"), "sidebar shell gets routing metadata only");
+  check(!(await call({op: "initialize", panelToken: "wrong"}, panelViewer)).ok, "reject a misbound panel token");
+  check(!(await call({op: "initialize", panelToken: shown.token}, {...panelViewer, tab: {id: 55}})).ok,
+    "a normal browser tab cannot initialize a sidebar session");
+  check((await call({op: "initialize", panelToken: shown.token}, panelViewer)).ok, "initialize the bound sidebar viewer");
+  check((await openViewer).ok, "sidebar acknowledged without opening a browser tab");
+  check((await call({op: "decrypt", text: armor, panelToken: shown.token}, panelViewer)).text === "isolated plaintext",
+    "only the bound sidebar receives the decrypted text");
+  await call({op: "revoke_viewer", ticket: panelTicket}, {...source, tab: {id: 12, windowId: 7}});
+  check((await call({op: "decrypt", text: armor, panelToken: shown.token}, panelViewer)).ok,
+    "a different Gmail tab cannot revoke this message");
+  await call({op: "revoke_viewer", ticket: panelTicket}, source);
+  check(pending.at(-1).op === "clear" && !(await call({op: "decrypt", text: armor, panelToken: shown.token}, panelViewer)).ok,
+    "source navigation clears the sidebar and revokes decryption");
+
+  const openPanelEditor = call({op: "open_editor", ticket: panelTicket, recipients: ["peer@example.invalid"],
+    initialText: "Private sidebar draft", presentation: "sidebar"}, source);
+  while (pending.at(-1).mode !== "editor") await Promise.resolve();
+  const editorToken = pending.at(-1).token;
+  const panelEditor = {id, url: browser.runtime.getURL("editor.html#" + panelTicket + ":" + editorToken)};
+  check((await call({op: "initialize", panelToken: editorToken}, panelEditor)).data.initialText === "Private sidebar draft",
+    "draft text stays in the bound editor");
+  check((await openPanelEditor).ok, "sidebar editor opens");
+  check((await call({op: "claim_editor", panelToken: editorToken}, panelEditor)).ok, "sidebar claims the original draft");
+  fixture.activeTab = 12;
+  await receive({op: "subscribe", windowId: 7, tab: 12});
+  check(!(await call({op: "seal", tab: 11, text: "Private sidebar draft", fingerprints: [fingerprint], panelToken: editorToken}, panelEditor)).ok,
+    "an inactive Gmail tab's editor cannot submit");
+  fixture.activeTab = 11;
+  await receive({op: "subscribe", windowId: 7, tab: 11});
+  check((await call({op: "seal", tab: 11, text: "Private sidebar draft", fingerprints: [fingerprint], panelToken: editorToken}, panelEditor)).ok,
+    "sidebar editor uses the shared native seal path");
+  check(pending.at(-1).op === "clear", "completed editor is removed from the sidebar");
+  disconnect();
+
+  fixture.panelDenied = true;
+  fixture.tab = null;
+  check((await call({op: "open_viewer", text: armor, ticket: panelTicket, presentation: "sidebar"}, source)).ok &&
+    fixture.tab.url.endsWith(panelTicket), "unavailable browser sidebar falls back to a tab");
   globalThis.fixtureOutcome = "passed";
 })().catch(error => { globalThis.fixtureOutcome = error.message; });

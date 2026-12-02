@@ -8,7 +8,7 @@ globalThis.PGP = (() => {
       else resolve(value);
     }));
   const defaults = Object.freeze({enabled: false, sign: true, encrypt: false, ownKey: "", verify: true, compact: true, autoPlain: false, remember: false,
-    lastSign: true, lastEncrypt: false, language: "auto", signer: "", accounts: {},
+    lastSign: true, lastEncrypt: false, language: "auto", presentation: "sidebar", signer: "", accounts: {},
     emailSignatures: {byAccount: {}, fallback: "", normal: false, signed: false, encrypted: false, replies: false}});
   function signatureValue(prefs, account, reply) {
     const config = prefs.emailSignatures;

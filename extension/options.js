@@ -8,6 +8,9 @@
     autoPlain: ["Automatically convert supported rich-text drafts to plain text when signing",
       "Unterstützte formatierte Entwürfe beim Signieren automatisch in Klartext umwandeln"],
     emailSignatures: ["Email signatures", "E-Mail-Signaturen"],
+    presentation: ["Open protected editor and viewer in", "Geschützten Editor und Nachrichtenbetrachter öffnen"],
+    sidebar: ["Browser sidebar when supported", "In der Browser-Seitenleiste, sofern unterstützt"],
+    separateTab: ["Separate browser tab", "In einem separaten Browser-Tab"],
     signatureHint: ["Signatures are stored locally in this browser. Turn off Gmail’s automatic signature to avoid duplicates.",
       "Signaturen werden lokal in diesem Browser gespeichert. Deaktiviere die automatische Gmail-Signatur, um doppelte Signaturen zu vermeiden."],
     signatureDefault: ["Default signature for accounts without their own", "Standardsignatur für Konten ohne eigene Signatur"],
@@ -64,6 +67,7 @@
   }
   for (const name of ["enabled", "sign", "encrypt", "verify", "compact", "autoPlain", "remember"]) $(name).checked = prefs[name];
   $("language").value = prefs.language;
+  $("presentation").value = prefs.presentation;
   localize();
   const algorithm = part => part.curve || ({1: "RSA", 22: "Ed25519"})[part.algorithm] || part.algorithm;
   const date = value => value ? new Date(Number(value) * 1000).toISOString().slice(0, 10) : "—";
@@ -188,6 +192,7 @@
       else delete accounts[account()];
     }
     update.language = $("language").value;
+    update.presentation = $("presentation").value;
     if (update.remember && !prefs.remember) {
       update.lastSign = update.sign;
       update.lastEncrypt = update.encrypt;

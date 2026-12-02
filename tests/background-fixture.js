@@ -4,6 +4,10 @@ const fingerprint = "A".repeat(40);
 const armor = "-----BEGIN PGP MESSAGE-----\n\nAA==\n-----END PGP MESSAGE-----";
 const secondary = "B".repeat(40);
 const browser = {
+  sidePanel: {async open(options) {
+    fixture.panelOpened = options.tabId;
+    if (fixture.panelDenied) throw new Error("unavailable");
+  }},
   action: {onClicked: {addListener() {}}},
   storage: {
     session: {
@@ -21,6 +25,7 @@ const browser = {
   runtime: {
     id: "fixture-extension", getURL: name => "moz-extension://fixture/" + name,
     onMessage: {addListener(callback) { fixture.listener = callback; }},
+    onConnect: {addListener(callback) { fixture.connect = callback; }},
     connectNative() {
       let receive, disconnect;
       return {
@@ -40,6 +45,7 @@ const browser = {
   windows: {async update(window, options) { fixture.handoff.push(["focus", window, options]); }},
   tabs: {
     onRemoved: {addListener() {}},
+    async query() { return [{id: fixture.activeTab ?? 11, windowId: 7}]; },
     async create(value) { fixture.tab = value; return {id: 55}; },
     async update(tab, options) {
       fixture.handoff.push(["activate", tab, options]);
@@ -63,6 +69,6 @@ const browser = {
 };
 globalThis.browser = browser;
 globalThis.TextEncoder = class { encode(value) { return Uint8Array.from(value, char => char.charCodeAt(0)); } };
-globalThis.crypto = {subtle: {digest: async (_algorithm, bytes) => bytes}};
+globalThis.crypto = {randomUUID: () => "cccccccc-cccc-cccc-cccc-cccccccccccc", subtle: {digest: async (_algorithm, bytes) => bytes}};
 globalThis.setTimeout = () => 1;
 globalThis.clearTimeout = () => {};

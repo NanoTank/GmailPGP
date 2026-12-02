@@ -1,5 +1,7 @@
 (async () => {
-  const {request, text, error, uidEmail, usablePart} = PGP;
+  const {text, error, uidEmail, usablePart} = PGP;
+  const panelToken = location.hash.split(":")[1];
+  const request = message => PGP.request(panelToken ? {...message, panelToken} : message);
   const $ = id => document.getElementById(id);
   const form = document.querySelector("form");
   const editor = document.body.dataset.mode === "editor";
@@ -116,9 +118,8 @@
     set("submit", verify ? t("Verify locally", "Lokal prüfen") : t("Decrypt locally", "Lokal entschlüsseln"));
   }
   form.hidden = false;
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!event.isTrusted || $("submit").disabled || (editor && !completed && !$("confirmed").checked)) return;
+  async function operate() {
+    if ($("submit").disabled || (editor && !completed && !$("confirmed").checked)) return;
     $("submit").disabled = true;
     working = true;
     if (editor) {
@@ -149,16 +150,24 @@
         const fullyVerified = verify && response.signatures.length &&
           response.signatures.every(signature => signature.state === "valid" && PGP.fp(signature.fingerprint)) && typeof response.covered === "string";
         set("body", verify ? (fullyVerified ? response.covered : session.text) : response.text);
-        if (verify) {
+        if (response.signatures.length) {
           const details = document.createElement("details");
           const summary = document.createElement("summary");
           summary.textContent = t("Original and signature details", "Original und Signaturdetails");
-          const original = document.createElement("pre");
-          original.textContent = session.text;
-          details.append(summary, original);
+          details.append(summary);
+          if (verify) {
+            const original = document.createElement("pre");
+            original.textContent = session.text;
+            details.append(original);
+          }
           for (const signature of response.signatures) {
             const metadata = document.createElement("pre");
-            metadata.textContent = PGP.signatureDetails(signature, t);
+            const address = session.address?.toLowerCase();
+            const match = signature.uids?.some(uid => uidEmail(uid.value) === address);
+            const identity = signature.state !== "valid" || !address ? t("Sender match unavailable.", "Absenderabgleich nicht verfügbar.") :
+              match ? t("Sender address appears in the signing key.", "Die Absenderadresse steht im Signaturschlüssel.") :
+                t("Sender address does not match the signing key.", "Die Absenderadresse stimmt nicht mit dem Signaturschlüssel überein.");
+            metadata.textContent = PGP.signatureDetails(signature, t) + "\n" + identity;
             details.append(metadata);
           }
           $("body").after(details);
@@ -174,8 +183,7 @@
         };
         set("status", response.signatures.length
           ? response.signatures.map(signature => [t(...(states[signature.state] ?? states.verify_error)),
-            signature.fingerprint].filter(Boolean).join(" · ")).join(" / ") +
-            " · " + t("Sender identity was not checked.", "Absenderidentität wurde nicht geprüft.")
+            signature.fingerprint].filter(Boolean).join(" · ")).join(" / ")
           : t("Decrypted. No signature found.", "Entschlüsselt. Keine Signatur gefunden."));
       }
     } catch {
@@ -190,7 +198,13 @@
         for (const select of choices) select.disabled = false;
       }
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (event.isTrusted) void operate();
   });
+  if (panelToken && !editor && !verify) void operate();
+
   const clean = () => {
     if (editor) {
       $("body").value = "";

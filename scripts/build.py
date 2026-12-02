@@ -35,12 +35,19 @@ def build(browser, destination):
     }
     if browser == "firefox":
         manifest.pop("version_name")
+        manifest["sidebar_action"] = {
+            "default_title": "GmailPGP",
+            "default_panel": "panel.html",
+            "open_at_install": False,
+        }
         manifest["background"] = {"scripts": ["api.js", "background.js"]}
         manifest["browser_specific_settings"] = {"gecko": {
             "id": "gmailpgp@nanotank.github.io", "strict_min_version": "140.0",
             "data_collection_permissions": {"required": ["none"]},
         }}
     elif browser == "chromium":
+        manifest["permissions"].append("sidePanel")
+        manifest["side_panel"] = {"default_path": "panel.html"}
         manifest["background"] = {"service_worker": "background.js"}
         manifest["key"] = (source / "chromium-key.txt").read_text().strip()
         manifest["minimum_chrome_version"] = "120"

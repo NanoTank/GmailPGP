@@ -2,6 +2,10 @@
 
 ## 0.1.6 experimental
 
+- Prefer the native browser sidebar for the protected editor and message viewer. Keep separate extension tabs as a configurable fallback.
+- Scope sidebar sessions to the original Gmail tab and browser window. Clear decrypted views when their message changes or their tab loses selection.
+- Show signature metadata and sender address comparison in the shared protected viewer.
+
 - Restore automatic personal signatures for new Gmail drafts that already have a draft ID. Remember handling within the open Gmail page so reopening a known draft respects a removed signature.
 
 ## 0.1.5 experimental

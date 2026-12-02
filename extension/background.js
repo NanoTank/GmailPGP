@@ -5,6 +5,9 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
   const {api, settings, fp, usablePart} = PGP;
   let active = 0;
   const sessions = new Map();
+  const panels = new Map();
+  // Sidebar authorizations live with their browser surface. Never restore them from storage.
+  const sidebarBindings = new Map();
   const sealing = new Set();
   const sessionCall = (method, ...args) => PGP.call(api.storage.session, method, ...args);
   const bindingKey = ticket => "protected:" + ticket;
@@ -25,19 +28,97 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
   const modePage = mode => api.runtime.getURL(mode + ".html");
   function pageTicket(sender, mode) {
     if (typeof sender.url !== "string" || !sender.url.startsWith(modePage(mode) + "#")) return "";
-    const ticket = sender.url.slice(modePage(mode).length + 1);
+    const ticket = sender.url.slice(modePage(mode).length + 1).split(":")[0];
     return ticketPattern.test(ticket) ? ticket : "";
   }
-  async function open(mode, ticket, data) {
+  function launchPanel(request, sender) {
+    if (!gmail(sender) || !sender.tab.active || request.presentation !== "sidebar" ||
+        !["open_editor", "open_viewer", "open_verification"].includes(request.op)) return null;
+    // Invoke the API in the original runtime event, before awaiting settings or storage.
+    if (api.sidePanel?.open) {
+      try { return Promise.resolve(api.sidePanel.open({tabId: sender.tab.id})).then(() => true, () => false); }
+      catch { return null; }
+    }
+    if (api.sidebarAction?.isOpen) {
+      // Firefox only permits sidebarAction.open from browser or extension UI.
+      return PGP.call(api.sidebarAction, "isOpen", {windowId: sender.tab.windowId}).catch(() => false);
+    }
+    return null;
+  }
+  function showPending(windowId) {
+    const panel = panels.get(windowId);
+    if (!panel) return;
+    for (const [ticket, session] of sessions) {
+      if (session.windowId === windowId && session.tab === panel.tab && !session.panel && session.waiting) {
+        session.panel = panel;
+        try {
+          panel.port.postMessage({op: "show", mode: session.mode, ticket, token: panel.token, tab: session.tab});
+        } catch { session.panel = null; }
+      }
+    }
+  }
+  function closePanelSession(ticket, binding) {
+    sidebarBindings.delete(ticket);
+    binding.panel.port.postMessage({op: "clear", ticket});
+  }
+  api.runtime.onConnect?.addListener(port => {
+    if (port.name !== "protected-sidebar" || port.sender?.id !== api.runtime.id ||
+        port.sender.url !== modePage("panel") || port.sender.tab) return;
+    const panel = {port, token: crypto.randomUUID(), windowId: null, tab: null, revision: 0};
+    port.onMessage.addListener(async message => {
+      if (message?.op !== "subscribe" || !Number.isInteger(message.windowId)) return;
+      if (panel.windowId !== null && panel.windowId !== message.windowId) return;
+      const revision = ++panel.revision;
+      const [tab] = await PGP.call(api.tabs, "query", {windowId: message.windowId, active: true}).catch(() => []);
+      if (revision !== panel.revision || !tab || tab.id !== message.tab) return;
+      panel.windowId = message.windowId;
+      if (panel.tab !== tab.id) {
+        for (const [ticket, binding] of sidebarBindings) {
+          if (binding.panel === panel && binding.mode === "viewer") sidebarBindings.delete(ticket);
+        }
+      }
+      panel.tab = tab.id;
+      panels.set(panel.windowId, panel);
+      showPending(panel.windowId);
+    });
+    port.onDisconnect.addListener(() => {
+      panel.revision++;
+      if (panels.get(panel.windowId) === panel) panels.delete(panel.windowId);
+      for (const [ticket, binding] of sidebarBindings) {
+        if (binding.panel !== panel) continue;
+        sidebarBindings.delete(ticket);
+        if (binding.mode === "editor" && !sealing.has(ticket)) {
+          void draftMessage(binding.tab, {op: "editor_canceled", ticket}).catch(() => {});
+        }
+      }
+    });
+  });
+  async function open(mode, ticket, data, sender, panelLaunch) {
     if (typeof ticket !== "string" || !ticketPattern.test(ticket) || sessions.has(ticket)) return {ok: false};
     for (const [id, session] of sessions) if (session.expires < Date.now()) sessions.delete(id);
     const bindings = Object.entries(await sessionCall("get", null))
       .filter(([key]) => key.startsWith("protected:"));
     const expired = bindings.filter(([, binding]) => binding.expires < Date.now()).map(([key]) => key);
     if (expired.length) await sessionCall("remove", expired);
-    if (sessions.has(ticket) || bindings.some(([key]) => key === bindingKey(ticket)) ||
-        sessions.size + bindings.length - expired.length >= 24) return {ok: false, error: "busy"};
-    sessions.set(ticket, {mode, data, expires: Date.now() + 30_000});
+    if (sessions.has(ticket) || sidebarBindings.has(ticket) || bindings.some(([key]) => key === bindingKey(ticket)) ||
+        sessions.size + sidebarBindings.size + bindings.length - expired.length >= 24) return {ok: false, error: "busy"};
+    const session = {mode, data, tab: sender.tab.id, windowId: sender.tab.windowId, expires: Date.now() + 30_000};
+    sessions.set(ticket, session);
+    if (panelLaunch && await panelLaunch) {
+      const connected = await new Promise(resolve => {
+        const timeout = setTimeout(() => resolve(false), 3500);
+        session.waiting = () => { clearTimeout(timeout); resolve(true); };
+        showPending(session.windowId);
+      });
+      if (connected) return {ok: true};
+      session.waiting = null;
+      try { session.panel?.port.postMessage({op: "clear", ticket}); } catch { /* Panel already closed. */ }
+      session.panel = null;
+      if (mode === "viewer" && !(await draftStep(session.tab, ticket, "validate_viewer", "validate")).ok) {
+        sessions.delete(ticket);
+        return {ok: true};
+      }
+    }
     try {
       await PGP.call(api.tabs, "create", {url: modePage(mode) + "#" + ticket});
       return {ok: true};
@@ -91,7 +172,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       return {ok: false, phase, error: "draft_unreachable"};
     }
   }
-  async function seal(request, prefs, ticket, owner) {
+  async function seal(request, prefs, ticket, binding) {
     const fail = (phase, issue) => sealFailure(request.tab, ticket, phase, issue);
     const route = await draftStep(request.tab, ticket, "validate_editor", "validate");
     if (!route.ok) return route;
@@ -116,6 +197,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     if (!bounded(result.text) || !/^-----BEGIN PGP MESSAGE-----\n[\s\S]+\n-----END PGP MESSAGE-----\n?$/.test(result.text)) {
       return fail("crypto", "invalid_armor");
     }
+    if (binding.panel && sidebarBindings.get(ticket) !== binding) return {ok: false, error: "session_expired"};
     // Send only completed armor to the original Gmail document.
     const delivered = await draftStep(request.tab, ticket, "sealed", "insert", {text: result.text, publicSignature: request.publicSignature ?? ""});
     if (!delivered.ok) return delivered;
@@ -130,20 +212,25 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     } catch {
       return fail("return", "gmail_window_focus_failed");
     }
+    if (binding.panel && sidebarBindings.get(ticket) !== binding) return {ok: false, error: "session_expired"};
     const ready = await draftStep(request.tab, ticket, "editor_ready", "verify");
     if (!ready.ok) return ready;
-    const closed = await closeEditor(owner);
+    const closed = await closeEditor(binding, ticket);
     return closed.ok ? closed : fail(closed.phase, closed.error);
   }
-  async function closeEditor(owner) {
+  async function closeEditor(binding, ticket) {
+    if (binding.panel) {
+      try { closePanelSession(ticket, binding); } catch { /* Sidebar was closed by the user. */ }
+      return {ok: true};
+    }
     try {
-      await PGP.call(api.tabs, "remove", owner);
+      await PGP.call(api.tabs, "remove", binding.owner);
       return {ok: true};
     } catch {
       return {ok: false, phase: "close", error: "editor_close_failed"};
     }
   }
-  async function handle(request, sender) {
+  async function handle(request, sender, panelLaunch) {
     if (sender.id !== api.runtime.id || !request || typeof request !== "object") return {ok: false};
     if (sender.url === api.runtime.getURL("options.html") && supported.has(request.op)) {
       if (request.op === "export_public_key" && !fp(request.fingerprint)) return {ok: false};
@@ -158,14 +245,25 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       const prefs = await settings();
       if (!prefs.enabled && (!editor || request.op === "initialize")) return {ok: false, phase: "validate", error: "protection_changed"};
       const owner = sender.tab?.id;
-      if (!Number.isInteger(owner) || owner < 0) return {ok: false};
+      const tabPage = Number.isInteger(owner) && owner >= 0 && !sender.frameId;
+      const panelPage = !sender.tab && typeof request.panelToken === "string";
+      if (!tabPage && !panelPage) return {ok: false};
       const key = bindingKey(ticket);
       if (request.op === "initialize") {
         const session = sessions.get(ticket);
         if (!session || session.mode !== mode || session.expires < Date.now()) return {ok: false, error: "session_expired"};
+        if (session.panel ? (!panelPage || request.panelToken !== session.panel.token || session.panel.tab !== session.tab) : !tabPage) {
+          return {ok: false, error: "session_expired"};
+        }
+        if (session.panel && mode === "viewer" && !(await draftStep(session.tab, ticket, "validate_viewer", "validate")).ok) {
+          return {ok: false, error: "session_expired"};
+        }
+        if (sessions.get(ticket) !== session || (panelPage && session.panel?.token !== request.panelToken)) {
+          return {ok: false, error: "session_expired"};
+        }
         sessions.delete(ticket);
         // Keep only authorization metadata in session storage. Never store message bodies there.
-        const binding = {owner, mode, expires: Date.now() + 30 * 60_000};
+        const binding = {owner, tab: session.tab, mode, expires: Date.now() + 30 * 60_000};
         if (editor) {
           binding.tab = session.data.tab;
           binding.publicAllowed = session.data.publicAllowed;
@@ -174,28 +272,46 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
           binding.operation = session.data.verify ? "verify" : "decrypt";
           binding.digest = await digest(session.data.text);
         }
-        await sessionCall("set", {[key]: binding});
+        if (session.panel) {
+          binding.panel = session.panel;
+          if (mode === "viewer") {
+            for (const [id, previous] of sidebarBindings) {
+              if (previous.panel === binding.panel && previous.mode === "viewer") sidebarBindings.delete(id);
+            }
+          }
+          sidebarBindings.set(ticket, binding);
+          session.waiting();
+        } else await sessionCall("set", {[key]: binding});
         return {ok: true, data: session.data};
       }
-      const binding = (await sessionCall("get", key))[key];
-      if (!binding || binding.owner !== owner || binding.mode !== mode || binding.expires < Date.now()) {
+      const binding = panelPage ? sidebarBindings.get(ticket) : (await sessionCall("get", key))[key];
+      if (!binding || binding.owner !== owner || binding.mode !== mode || binding.expires < Date.now() ||
+          (panelPage && (binding.panel.token !== request.panelToken || binding.panel.tab !== binding.tab))) {
         return {ok: false, error: "session_expired"};
       }
       if (editor && request.op === "cancel_editor" && !sealing.has(ticket)) {
         const canceled = await draftStep(binding.tab, ticket, "editor_canceled", "claim");
         if (!canceled.ok && !["draft_ticket_missing", "draft_unreachable"].includes(canceled.error)) return canceled;
-        return closeEditor(owner);
+        return closeEditor(binding, ticket);
       }
       if (editor && !prefs.enabled) return sealFailure(binding.tab, ticket, "validate", "protection_changed");
       if (viewer && request.op === binding.operation && bounded(request.text) && binding.digest === await digest(request.text)) {
-        return native({op: request.op, text: request.text});
+        const viewerActive = async () => sidebarBindings.get(ticket) === binding && binding.panel.tab === binding.tab &&
+          (await draftStep(binding.tab, ticket, "validate_viewer", "validate")).ok;
+        if (panelPage && !await viewerActive()) return {ok: false, error: "session_expired"};
+        const result = await native({op: request.op, text: request.text});
+        return panelPage && !await viewerActive()
+          ? {ok: false, error: "session_expired"} : result;
       }
       if (editor && request.op === "list_public_keys") return native({op: "list_public_keys"});
       if (!editor) return {ok: false};
-      if (request.op === "close_editor" && binding.completed) return closeEditor(owner);
+      if (request.op === "close_editor" && binding.completed) return closeEditor(binding, ticket);
       if (request.op === "claim_editor" && !binding.completed && !sealing.has(ticket)) {
         const result = await draftStep(binding.tab, ticket, "claim_editor", "claim");
-        if (result.ok) await sessionCall("set", {[key]: {...binding, claimed: true}});
+        if (result.ok) {
+          binding.claimed = true;
+          if (!panelPage) await sessionCall("set", {[key]: binding});
+        }
         return result;
       }
       if (binding.completed) return {ok: false, phase: "validate", error: "handoff_complete"};
@@ -211,14 +327,32 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
       }
       sealing.add(ticket);
       try {
-        const result = await seal(request, prefs, ticket, owner);
-        if (result.error === "editor_close_failed") await sessionCall("set", {[key]: {...binding, completed: true}});
+        const result = await seal(request, prefs, ticket, binding);
+        if (!panelPage && result.error === "editor_close_failed") await sessionCall("set", {[key]: {...binding, completed: true}});
         return result;
       } finally {
         sealing.delete(ticket);
+        if (panelPage && !sidebarBindings.has(ticket)) {
+          void draftMessage(binding.tab, {op: "editor_canceled", ticket}).catch(() => {});
+        }
       }
     }
     if (!gmail(sender)) return {ok: false};
+    if (request.op === "revoke_viewer") {
+      const session = sessions.get(request.ticket);
+      if (session?.mode === "viewer" && session.tab === sender.tab.id && session.waiting) {
+        if (session.panel) {
+          try { session.panel.port.postMessage({op: "clear", ticket: request.ticket}); } catch {}
+        }
+        sessions.delete(request.ticket);
+        session.waiting();
+      }
+      const binding = sidebarBindings.get(request.ticket);
+      if (binding?.mode === "viewer" && binding.tab === sender.tab.id) {
+        try { closePanelSession(request.ticket, binding); } catch {}
+      }
+      return {ok: true};
+    }
     if (request.op === "open_options") {
       await PGP.call(api.runtime, "openOptionsPage");
       return {ok: true};
@@ -227,10 +361,10 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     if (!prefs.enabled) return {ok: false};
     if (request.op === "open_verification" && bounded(request.text) &&
         /^-----BEGIN PGP SIGNED MESSAGE-----\r?\n/.test(request.text)) {
-      return open("viewer", request.ticket, {text: request.text, language: prefs.language, verify: true});
+      return open("viewer", request.ticket, {text: request.text, language: prefs.language, verify: true, address: address(request.address) ? request.address : ""}, sender, prefs.presentation === "sidebar" && panelLaunch);
     }
     if (request.op === "open_viewer" && bounded(request.text) && /^-----BEGIN PGP MESSAGE-----\r?\n/.test(request.text)) {
-      return open("viewer", request.ticket, {text: request.text, language: prefs.language});
+      return open("viewer", request.ticket, {text: request.text, language: prefs.language, address: address(request.address) ? request.address : ""}, sender, prefs.presentation === "sidebar" && panelLaunch);
     }
     if (request.op === "open_editor" && validRecipients(request.recipients)) {
       const initialText = request.initialText ?? "";
@@ -242,7 +376,7 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
         return {ok: false, error: "seal_request_invalid"};
       }
       return open("editor", request.ticket, {tab: sender.tab.id, recipients: request.recipients,
-        language: prefs.language, ownKey: prefs.ownKey, initialText, publicSignature, publicAllowed});
+        language: prefs.language, ownKey: prefs.ownKey, initialText, publicSignature, publicAllowed}, sender, prefs.presentation === "sidebar" && panelLaunch);
     }
     if (!bounded(request.text)) return {ok: false, error: "timeout_or_limit"};
     if (request.op === "verify") return native({op: "verify", text: request.text});
@@ -255,6 +389,11 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     return {ok: false};
   }
   api.tabs.onRemoved.addListener(async tab => {
+    for (const [ticket, binding] of sidebarBindings) {
+      if (binding.tab === tab) {
+        try { closePanelSession(ticket, binding); } catch { /* Panel has also closed. */ }
+      }
+    }
     try {
       const entries = Object.entries(await sessionCall("get", null));
       const closed = entries.filter(([key, binding]) => key.startsWith("protected:") &&
@@ -271,7 +410,8 @@ if (typeof importScripts === "function" && !globalThis.PGP) importScripts("api.j
     PGP.call(api.runtime, "openOptionsPage").catch(() => {});
   });
   api.runtime.onMessage.addListener((request, sender, respond) => {
-    handle(request, sender).then(respond, () => respond({ok: false, error: "host_unavailable"}));
+    const panelLaunch = sender.id === api.runtime.id && request ? launchPanel(request, sender) : null;
+    handle(request, sender, panelLaunch).then(respond, () => respond({ok: false, error: "host_unavailable"}));
     return true;
   });
 })();

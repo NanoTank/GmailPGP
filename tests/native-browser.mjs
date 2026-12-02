@@ -84,7 +84,7 @@ try {
   await settings.locator("#signatureAccount").selectOption("fallback-test@example.invalid");
   assert.equal(await settings.locator("#signatureText").inputValue(), "Another account");
   await worker.evaluate(async signer => {
-    await chrome.storage.local.set({enabled: true, sign: true, encrypt: false,
+    await chrome.storage.local.set({enabled: true, sign: true, encrypt: false, presentation: "tab",
       accounts: {"protected@example.invalid": signer}});
   }, signer);
 
@@ -235,6 +235,43 @@ try {
   const transfers = await gmail.evaluate(() => window.inputs);
   assert.ok(transfers.every(value => !value.includes("Updated confidential text") && !value.includes("Written in Gmail first")));
   assert.deepEqual(await gmail.evaluate(() => window.sends), []);
+  await worker.evaluate(async () => chrome.storage.local.set({presentation: "sidebar"}));
+  const sidebarSource = await context.newPage();
+  const sidebarAddress = address + "?sidebar-fixture=1";
+  await context.route(sidebarAddress, route => route.fulfill({contentType: "text/html; charset=utf-8", body: `
+    <div class="adn"><span class="gD" email="protected@example.invalid">Sender</span><pre class="a3s">${ciphertext}</pre></div>
+    <a href="https://accounts.google.com/SignOutOptions" aria-label="protected@example.invalid">Account</a>
+    <div role="dialog">
+      <span email="protected@example.invalid">Recipient</span>
+      <div role="textbox" contenteditable="true">Sidebar private draft fixture</div>
+      <div role="toolbar"><button aria-label="Send">Send</button></div>
+    </div>`}));
+  await sidebarSource.goto(sidebarAddress);
+  const surfaceCount = mode => worker.evaluate(async mode =>
+    (await chrome.runtime.getContexts({contextTypes: ["SIDE_PANEL"]}))
+      .filter(context => context.documentUrl.includes("/" + mode + ".html")).length, mode);
+  const awaitSurface = async (mode, count) => {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      if (await surfaceCount(mode) === count) return;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(await surfaceCount(mode), count);
+  };
+  const existingPages = context.pages().length;
+  await sidebarSource.getByRole("button", {name: "Decrypt", exact: true}).click();
+  await awaitSurface("viewer", 1);
+  assert.equal(context.pages().length, existingPages);
+  assert.ok(!(await sidebarSource.locator("body").innerText()).includes(cleartext));
+  await sidebarSource.evaluate(() => { location.hash = "other-fixture-message"; });
+  await awaitSurface("viewer", 0);
+  sidebarSource.once("dialog", dialog => dialog.accept());
+  await sidebarSource.getByRole("checkbox", {name: "Encrypt", exact: true}).check();
+  await awaitSurface("editor", 1);
+  await sidebarSource.waitForFunction(() => !document.querySelector('[role=textbox]').innerText);
+  assert.equal(context.pages().length, existingPages);
+  assert.ok(!(await sidebarSource.locator("body").innerText()).includes("Sidebar private draft fixture"));
+  await sidebarSource.close();
+  await awaitSurface("editor", 0);
   // Reload the extension while the verified encrypted draft is still open.
   const workerClosed = once(worker, "close", {signal: AbortSignal.timeout(10000)});
   await worker.evaluate(() => { chrome.runtime.reload(); }).catch(() => {});

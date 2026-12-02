@@ -8,6 +8,12 @@ Open GmailPGP settings, test the GnuPG connection and choose a full signing-key 
 
 Inline-PGP signs the body, including text signatures and quotes present in the editable body. It leaves the subject, addressing, headers and attachments unprotected. OpenPGP canonicalizes trailing whitespace and line endings. Gmail may transform text during delivery or display. The adapter blocks unexpected rich-text structures and recognized alternate send actions for protected drafts.
 
+## Protected display
+
+**Open protected editor and viewer in** defaults to the browser’s native sidebar where supported. Select **Separate browser tab** to use extension tabs. A browser that declines the sidebar request uses a tab. Firefox can use the native sidebar when it is already open if the browser blocks opening it directly from Gmail. After transfer, browsers without automatic sidebar closing show the empty panel.
+
+Opening another message or switching Gmail tabs clears decrypted views. Closing the native sidebar discards its editor text. Keep it open while you work on the draft. The protected viewer reports cryptographic validity and key fingerprints, and compares available Gmail sender addresses with the signing key. A matching address alone does not establish identity.
+
 ## Encrypt or decrypt
 
 Select **Encrypt** in the original Gmail draft. Confirm the warning if the draft contains a message. Google may have saved text already entered in Gmail in clear text. GmailPGP copies the message to the protected editor before clearing the Gmail body. It requires visible, confirmed recipients and a draft without attachments. Review the text and check each recipient’s complete key fingerprint independently. Click **Encrypt and transfer**. GmailPGP checks the inserted result, returns to Gmail and closes the protected editor. Deliver the message using Gmail’s **Send** button.

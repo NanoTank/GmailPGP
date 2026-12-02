@@ -63,7 +63,37 @@
     }
     return {blocks, outside: outside || lines.slice(previousEnd).some(text => text.trim())};
   }
-  function showEncrypted(panel, armor) {
+  const viewerTickets = new Map();
+  function forgetViewer(ticket) {
+    viewerTickets.delete(ticket);
+    void request({op: "revoke_viewer", ticket}).catch(() => {});
+  }
+  async function openProtectedViewer(op, armor, body) {
+    const run = runs.get(body);
+    if (!run) return {ok: false};
+    for (const ticket of viewerTickets.keys()) forgetViewer(ticket);
+    const ticket = crypto.randomUUID();
+    viewerTickets.set(ticket, {body, run, url: location.href});
+    const result = await request({op, text: armor, ticket, address: run.address, presentation: prefs.presentation});
+    if (!result?.ok) forgetViewer(ticket);
+    return result;
+  }
+  function viewerCurrent(source) {
+    return !!source && location.href === source.url && source.body.isConnected && !!source.body.getClientRects().length &&
+      getComputedStyle(source.body).visibility === "visible" && runs.get(source.body) === source.run &&
+      source.body.innerText === source.run.value && sender(source.body) === source.run.address;
+  }
+  api.runtime.onMessage?.addListener((message, sender, respond) => {
+    if (message?.op !== "validate_viewer" || !PGP.contextAvailable() || sender.id !== api.runtime.id || sender.tab) return false;
+    respond({ok: viewerCurrent(viewerTickets.get(message.ticket))});
+    return false;
+  });
+  const forgetViewers = () => { for (const ticket of viewerTickets.keys()) forgetViewer(ticket); };
+  window.addEventListener("hashchange", forgetViewers);
+  window.addEventListener("popstate", forgetViewers);
+  window.addEventListener("pagehide", forgetViewers);
+
+  function showEncrypted(panel, armor, body) {
     const button = el("button", t("Decrypt", "Entschlüsseln"));
     button.type = "button";
     const hint = el("span");
@@ -72,7 +102,7 @@
       if (!event.isTrusted || !panel.isConnected) return;
       button.disabled = true;
       try {
-        const response = await request({op: "open_viewer", text: armor, ticket: crypto.randomUUID()});
+        const response = await openProtectedViewer("open_viewer", armor, body);
         if (!response?.ok) hint.textContent = error(prefs.language, response?.error);
         else hint.textContent = "";
       } catch {
@@ -120,14 +150,14 @@
     section.append(el("strong", t("Unsigned text", "Nicht signierter Text")), el("pre", value));
     return section;
   }
-  function verificationLink(armor) {
-    const button = el("button", t("Verify in extension tab", "Im Erweiterungstab prüfen"));
+  function verificationLink(armor, body) {
+    const button = el("button", t("Verify in protected viewer", "Im geschützten Betrachter prüfen"));
     button.type = "button";
     button.addEventListener("click", async event => {
       if (!event.isTrusted || !button.isConnected) return;
       button.disabled = true;
       try {
-        const result = await request({op: "open_verification", text: armor, ticket: crypto.randomUUID()});
+        const result = await openProtectedViewer("open_verification", armor, body);
         if (!result?.ok) throw new Error();
       } catch {
         button.textContent = t("Could not open. Retry", "Öffnen fehlgeschlagen. Erneut versuchen");
@@ -147,6 +177,7 @@
   }
   function removeRun(body, run) {
     if (!run) return;
+    for (const [ticket, source] of viewerTickets) if (source.run === run) forgetViewer(ticket);
     if (run.inertAdded) body.inert = false;
     run.panel.remove();
     runs.delete(body);
@@ -173,7 +204,7 @@
     body.insertAdjacentElement("afterend", panel);
     const oversized = value.length > 500_000;
     const {blocks: cipherBlocks, outside: outsideCipher} = oversized ? {blocks: [], outside: false} : encrypted(value);
-    for (const armor of cipherBlocks.slice(0, 8)) showEncrypted(panel, armor);
+    for (const armor of cipherBlocks.slice(0, 8)) showEncrypted(panel, armor, body);
     if (cipherBlocks.length && outsideCipher) panel.append(el("p", t(
       "Text outside the encrypted blocks is unencrypted and has no protection from those blocks’ signatures.",
       "Text außerhalb der PGP-Blöcke ist unverschlüsselt und durch die Signaturen in diesen Blöcken nicht geschützt.")));
@@ -214,7 +245,7 @@
           "Der Status gilt nur für diesen Block. OpenPGP normalisiert Zeilenenden und nachgestellte Leerzeichen.")));
       const original = el("pre", armor);
       original.className = "gmailpgp-original";
-      details.append(verificationLink(armor), original);
+      details.append(verificationLink(armor, body), original);
       card.append(indicator, verified, details);
       panel.append(card);
       if (jobs.length >= 100) {
@@ -283,6 +314,9 @@
     if (element.childElementCount) for (const body of element.querySelectorAll(BODY)) queue(body);
   }
   new MutationObserver(records => {
+    for (const [ticket, source] of viewerTickets) {
+      if (!prefs?.enabled || !viewerCurrent(source)) forgetViewer(ticket);
+    }
     if (!prefs?.enabled) return;
     for (const change of records) {
       const target = change.target instanceof Element ? change.target : change.target.parentElement;
@@ -322,7 +356,7 @@
     }
   }).catch(() => {});
   api.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && ["language", "verify", "enabled", "compact"].some(key => key in changes)) void refresh();
+    if (area === "local" && ["language", "verify", "enabled", "compact", "presentation"].some(key => key in changes)) void refresh();
   });
   void refresh();
 })();

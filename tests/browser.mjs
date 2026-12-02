@@ -22,7 +22,8 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
         storage: {local: {get: async defaults => ({...defaults, enabled: true, ...fixtureState.prefs}), set: async () => {}},
           onChanged: {addListener(listener) { fixtureState.refreshes.push(listener); }}},
         i18n: {getUILanguage: () => "en"},
-        runtime: {id: "fixture", onMessage: {addListener(handler) { fixtureState.listener = handler; }}, async sendMessage(message) {
+        runtime: {id: "fixture", onMessage: {addListener(handler) { (fixtureState.listeners ??= []).push(handler);
+          fixtureState.listener = (...args) => fixtureState.listeners.forEach(callback => callback(...args)); }}, async sendMessage(message) {
           fixtureState.calls.push(message);
           if (message.op === "open_editor" && fixtureState.editorError) return {ok: false, error: fixtureState.editorError};
           if (["open_editor", "open_viewer"].includes(message.op)) return {ok: true};
@@ -223,19 +224,23 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     assert.equal(await display.locator(".gmailpgp-verified:visible").count(), 0);
     const isolated = await browser.newPage();
     await isolated.goto("file://" + fixture);
-    await isolated.addInitScript(({ciphertext}) => {
+    await isolated.addInitScript(({ciphertext, fingerprint}) => {
       window.browser = {
         runtime: {async sendMessage(message) {
-          if (message.op === "initialize") return {ok: true, data: {text: ciphertext, language: "en"}};
-          return {ok: true, text: '<img src=x onerror="globalThis.leaked=true">', signatures: []};
+          if (message.op === "initialize") return {ok: true, data: {text: ciphertext, language: "en", address: "fixture@example.invalid"}};
+          return {ok: true, text: '<img src=x onerror="globalThis.leaked=true">', signatures: [{state: "valid", fingerprint, uids: [{value: "Fixture <fixture@example.invalid>"}]}]};
         }},
         i18n: {getUILanguage: () => "en"},
       };
-    }, {ciphertext});
+    }, {ciphertext, fingerprint});
     await isolated.goto("file://" + source("viewer.html"));
     await isolated.getByRole("button", {name: "Decrypt locally"}).click();
-    assert.equal(await isolated.locator("pre").textContent(), '<img src=x onerror="globalThis.leaked=true">');
+    assert.equal(await isolated.locator("#body").textContent(), '<img src=x onerror="globalThis.leaked=true">');
     assert.equal(await isolated.locator("img").count(), 0);
+    await isolated.getByText("Valid cryptographic signature", {exact: false}).waitFor();
+    await isolated.getByText("Original and signature details", {exact: true}).click();
+    assert.match(await isolated.locator("details").innerText(), new RegExp(fingerprint));
+    assert.match(await isolated.locator("details").innerText(), /Sender address appears in the signing key/);
 
     await reply.evaluate(root => {
       root.querySelector('[role=textbox]').textContent = "";
@@ -246,7 +251,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     });
     const protect = reply.getByRole("checkbox", {name: "Encrypt", exact: true});
     await protect.check();
-    await reply.getByText("Write the message in the protected tab.").waitFor();
+    await reply.getByText("Write the message in the protected editor.").waitFor();
     await reply.getByRole("textbox", {name: "Message Body", exact: true}).pressSequentially("secret");
     assert.equal(await reply.getByRole("textbox", {name: "Message Body", exact: true}).innerText(), "");
     const deliver = (op, text) => page.evaluate(({op, text}) => {
@@ -469,7 +474,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       root.querySelector("[email]").setAttribute("data-hovercard-id", "new-contact-metadata");
     }, {once: true}));
     await send.click();
-    await switchDraft.getByText("Write the message in the protected tab.").waitFor();
+    await switchDraft.getByText("Write the message in the protected editor.").waitFor();
     assert.ok((await switchBody.innerText()).endsWith(signature));
     const latestOpen = () => page.evaluate(() => window.fixtureState.calls.findLast(message => message.op === "open_editor"));
     assert.equal((await latestOpen()).initialText, signature);
@@ -579,6 +584,41 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await publicSend.click();
     await publicDraft.getByText("[send/extension_reloaded]", {exact: false}).waitFor();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), sentCount);
+    const shell = await browser.newPage({colorScheme: "dark"});
+    await shell.addInitScript(() => {
+      const sidebar = {};
+      window.sidebar = sidebar;
+      window.browser = {
+        runtime: {getURL: file => new URL(file, location.href).href, connect: () => ({
+          onMessage: {addListener(handler) { sidebar.receive = handler; }},
+          onDisconnect: {addListener(handler) { sidebar.disconnect = handler; }},
+          postMessage(value) { sidebar.subscription = value; },
+        })},
+        windows: {getCurrent: async () => ({id: 7})},
+        tabs: {query: async () => [{id: 11}], onActivated: {addListener(handler) { sidebar.activate = handler; }},
+          onRemoved: {addListener() {}}},
+        storage: {local: {get: async defaults => defaults}},
+        i18n: {getUILanguage: () => "en"},
+      };
+    });
+    await shell.goto("file://" + source("panel.html"));
+    await shell.waitForFunction(() => window.sidebar.subscription?.tab === 11);
+    await shell.evaluate(() => {
+      for (const [mode, ticket] of [["editor", "draft-1"], ["editor", "draft-2"], ["viewer", "message-1"]]) {
+        window.sidebar.receive({op: "show", tab: 11, mode, ticket, token: "fixture"});
+      }
+    });
+    await shell.locator('iframe[title="Protected message"]:visible').waitFor();
+    assert.equal(await shell.locator('iframe[title="Protected editor"]').count(), 2);
+    await shell.evaluate(() => window.sidebar.activate({windowId: 7, tabId: 12}));
+    assert.equal(await shell.locator('iframe[title="Protected message"]').count(), 0);
+    assert.equal(await shell.locator("iframe:visible").count(), 0);
+    await shell.evaluate(() => window.sidebar.activate({windowId: 7, tabId: 11}));
+    await shell.getByRole("button", {name: "Protected editor 1"}).click();
+    assert.match(await shell.locator("iframe:visible").getAttribute("src"), /draft-1/);
+    await shell.evaluate(() => window.sidebar.receive({op: "clear", ticket: "draft-1"}));
+    assert.equal(await shell.locator("iframe").count(), 1);
+    await shell.close();
     console.log(name + " DOM fixture passed");
   } finally {
     await browser.close();

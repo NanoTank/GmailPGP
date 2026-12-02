@@ -248,9 +248,9 @@
     status(state, t("Opening the protected editor…", "Geschützter Editor wird geöffnet…"));
     try {
       const {initialText, publicSignature, publicAllowed, owner, reply} = content;
-      const result = await request({op: "open_editor", ticket, recipients, initialText, publicSignature, publicAllowed, account: owner, reply});
+      const result = await request({op: "open_editor", ticket, recipients, initialText, publicSignature, publicAllowed, account: owner, reply, presentation: prefs.presentation});
       if (!result?.ok) throw new Error(result?.error);
-      if (state.ticket === ticket && !state.sealed) status(state, t("Write the message in the protected tab.", "Nachricht im geschützten Tab schreiben."));
+      if (state.ticket === ticket && !state.sealed) status(state, t("Write the message in the protected editor.", "Nachricht im geschützten Editor schreiben."));
     } catch (failure) {
       if (state.ticket !== ticket) return;
       invalidate(state);

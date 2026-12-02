@@ -8,6 +8,12 @@ Die [Installation](../README.md) beschreibt die Registrierung des nativen Hosts 
 
 Signiert wird ausschließlich der Nachrichtentext einschließlich der sichtbaren Gmail-Textsignatur und der darin enthaltenen Zitate. Inline-PGP erfasst weder Anhänge noch Betreff, Absender, Empfänger und Header. OpenPGP normalisiert Zeilenenden und nachgestellte Leerzeichen. Gmail kann den Text bei Versand oder Anzeige verändern. Rich-Text-Formatierung wird bei unerwarteten DOM-Strukturen blockiert. Tastenkürzel und Terminversand werden bei erkannten geschützten Entwürfen blockiert. Die automatische Versandübergabe hängt von der jeweiligen Gmail-Oberfläche ab.
 
+## Geschützte Darstellung
+
+**Geschützten Editor und Nachrichtenbetrachter öffnen** verwendet standardmäßig die native Browser-Seitenleiste, sofern der Browser sie unterstützt. Wähle **In einem separaten Browser-Tab**, um Erweiterungs-Tabs zu verwenden. Lehnt der Browser das Öffnen der Seitenleiste ab, öffnet GmailPGP einen Tab. In Firefox kannst du die Seitenleiste vorab über das Browser-Menü öffnen, falls Firefox das automatische Öffnen aus Gmail ablehnt. Ohne automatisches Schließen bleibt nach erfolgreicher Übernahme die leere Seitenleiste sichtbar.
+
+Beim Wechsel der Nachricht oder des Gmail-Tabs verschwindet die entschlüsselte Ansicht. Das Schließen der nativen Seitenleiste verwirft den Text ihrer Editoren. Lass sie während der Bearbeitung geöffnet. Der Betrachter zeigt die kryptografische Gültigkeit und die Schlüsselfingerabdrücke. Soweit möglich vergleicht er die in Gmail angezeigte Absenderadresse mit dem Signaturschlüssel. Eine passende Adresse allein bestätigt die Identität nicht.
+
 ## Verschlüsseln und entschlüsseln
 
 Wähle im ursprünglichen Gmail-Entwurf **Verschlüsseln**. Wenn der Entwurf bereits Nachrichtentext enthält, bestätige den Hinweis. Google hat zuvor in Gmail eingegebenen Text möglicherweise unverschlüsselt gespeichert. GmailPGP übernimmt den Text in den geschützten Editor, bevor es den Gmail-Nachrichtentext leert. Die bestätigten Empfänger müssen sichtbar sein, und der Entwurf darf keine Anhänge enthalten. Prüfe den Text und jeden vollständigen Empfängerfingerabdruck unabhängig. Klicke **Verschlüsseln und übernehmen**. GmailPGP prüft das eingefügte Ergebnis, kehrt zu Gmail zurück und schließt den geschützten Editor. Verschicke die Nachricht in Gmail mit **Senden**.
