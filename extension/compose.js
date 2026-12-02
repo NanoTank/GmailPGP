@@ -9,6 +9,7 @@
   const EMAIL = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
   const states = new WeakMap();
   const tracked = new Set();
+  const handledSignatures = new Set();
   const pending = new Set();
   let prefs = null;
   let storageFailed = false;
@@ -78,18 +79,26 @@
     const owner = state.signature.account;
     return owner === account() ? PGP.emailSignature(prefs, owner, mode, replyDraft(root, state.body)) : "";
   }
+  function signatureHandled(root, signature) {
+    if (!signature.account) signature.account = account();
+    const keys = signature.account ? draftIds(root).map(id => JSON.stringify([signature.account, id])) : [];
+    if (signature.attempted) {
+      for (const key of keys) handledSignatures.add(key);
+    }
+    return signature.attempted || keys.some(key => handledSignatures.has(key));
+  }
   function insertSignature(root, state) {
     const {body, signature} = state;
-    if (signature.attempted || state.encrypt || state.sent || state.busy || !body.isContentEditable) return;
-    if (!signature.account) signature.account = account();
+    if (signatureHandled(root, signature) || state.encrypt || state.sent || state.busy || !body.isContentEditable) return;
     const mode = state.sign ? "signed" : "normal";
     const value = signatureFor(root, state, mode);
     if (!value) return;
     const existing = normalized(body.innerText);
     if (/(?:^|\n)-----BEGIN PGP /.test(existing)) return;
     if (signatureStart(existing, value) >= 0 || ("\n" + existing + "\n").includes("\n" + value + "\n") ||
-        draftIds(root).length || body.querySelector(gmailSignature)) {
+        (existing.trim() && draftIds(root).length) || body.querySelector(gmailSignature)) {
       signature.attempted = true;
+      signatureHandled(root, signature);
       return;
     }
     const node = make("div");
@@ -101,6 +110,7 @@
     let quote = body.querySelector(quoted);
     while (quote && quote.parentElement !== body) quote = quote.parentElement;
     signature.attempted = true;
+    signatureHandled(root, signature);
     body.insertBefore(node, quote);
     body.dispatchEvent(new Event("input", {bubbles: true}));
   }
@@ -125,7 +135,7 @@
     const start = signatureStart(original, configured);
     const exact = start >= 0;
     const message = exact ? original.split("\n").slice(0, start).join("\n").replace(/\n{1,2}$/, "") : original;
-    const add = exact || (!original.trim() && !state.signature.attempted && !draftIds(root).length);
+    const add = exact || (!original.trim() && !signatureHandled(root, state.signature));
     return {
       message, owner, reply,
       initialText: mode === "encrypted" && add && configured ? (message ? message + "\n\n" : "") + configured : message,
@@ -400,6 +410,7 @@
   function synchronize(root) {
     const pair = compose(root);
     const previous = states.get(root);
+    if (previous?.signature.attempted) signatureHandled(root, previous.signature);
     if (previous?.busy || previous?.inserting) return;
     if (previous?.route) {
       // Keep the ticket and its original snapshot across Gmail renders.
@@ -510,9 +521,14 @@
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
+      for (const editor of tracked) {
+        if (editor.isConnected) continue;
+        const state = states.get(editor);
+        if (state?.signature.attempted) signatureHandled(editor, state.signature);
+        if (!state?.ticket) tracked.delete(editor);
+      }
       for (const editor of pending) if (editor.isConnected) synchronize(editor);
       pending.clear();
-      for (const editor of tracked) if (!editor.isConnected && !states.get(editor)?.ticket) tracked.delete(editor);
     });
   }
   function inspect(node) {

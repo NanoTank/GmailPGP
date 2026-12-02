@@ -357,20 +357,35 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
         byAccount: {"first@example.invalid": signature}, fallback: "Default signature"}};
       window.fixtureState.refresh({emailSignatures: {}}, "local");
     }, signature);
-    const draft = async (id, html = "", mode = "") => {
-      await page.evaluate(({id, html, mode}) => {
+    const draft = async (id, html = "", mode = "", draftId = "") => {
+      await page.evaluate(({id, html, mode, draftId}) => {
         const node = document.createElement("div");
         node.id = id;
         node.setAttribute("role", "dialog");
         node.innerHTML = '<div contenteditable="true" role="textbox"></div><div role="toolbar"><button aria-label="Send">Send</button></div>';
         node.querySelector("[role=textbox]").innerHTML = html;
         if (mode) node.querySelector("[role=toolbar]").dataset.composeMode = mode;
+        if (draftId) {
+          const identifier = document.createElement("input");
+          identifier.type = "hidden";
+          identifier.name = "draft";
+          identifier.value = draftId;
+          node.prepend(identifier);
+        }
         document.body.append(node);
-      }, {id, html, mode});
+      }, {id, html, mode, draftId});
       const root = page.locator("#" + id);
       await root.getByRole("checkbox", {name: "Sign", exact: true}).waitFor();
       return root;
     };
+    const assigned = await draft("assigned", "", "", "assigned-draft");
+    assert.equal((await assigned.getByRole("textbox").innerText()).trim(), signature);
+    await assigned.evaluate(root => {
+      root.querySelector('[role=textbox]').replaceChildren();
+      root.remove();
+    });
+    const reopened = await draft("reopened", "", "", "assigned-draft");
+    assert.equal(await reopened.getByRole("textbox").innerText(), "");
     const normal = await draft("normal", "Message text");
     const normalBody = normal.getByRole("textbox");
     assert.match(await normalBody.innerText(), /Grüße/);
@@ -523,17 +538,13 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await publicSend.click();
     await publicDraft.getByText("[send/public_signature_changed]", {exact: false}).waitFor();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), sentCount);
-    const savedDraft = async (id, value) => {
-      const root = await draft(id, value);
+    const savedDraft = async (id, value, draftId = id) => {
+      const root = await draft(id, value, "", draftId);
       await root.evaluate(root => {
         const recipient = document.createElement("span");
         recipient.setAttribute("email", "peer@example.invalid");
         recipient.textContent = "Peer";
-        const identifier = document.createElement("input");
-        identifier.type = "hidden";
-        identifier.name = "draft";
-        identifier.value = root.id;
-        root.prepend(recipient, identifier);
+        root.prepend(recipient);
       });
       return root;
     };
@@ -546,7 +557,16 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     assert.deepEqual((await deliver("claim_editor")).reply, {ok: false, phase: "claim", error: "body_changed"});
     assert.match(await edited.getByRole("textbox").innerText(), /Concurrent draft update$/);
     assert.equal((await deliver("editor_canceled")).reply.ok, true);
-    const removed = await savedDraft("removed", "");
+    const freshEncrypted = await savedDraft("freshEncrypted", "");
+    await freshEncrypted.getByRole("button", {name: "Send", exact: true}).click();
+    assert.equal((await latestOpen()).initialText, "");
+    assert.equal((await latestOpen()).publicSignature, "Default signature");
+    assert.equal((await deliver("claim_editor")).reply.ok, true);
+    assert.equal((await deliver("editor_canceled")).reply.ok, true);
+    await page.evaluate(() => {
+      document.querySelector("#gmail-account").setAttribute("aria-label", "first@example.invalid");
+    });
+    const removed = await savedDraft("removed", "", "assigned-draft");
     await removed.getByRole("button", {name: "Send", exact: true}).click();
     assert.equal((await latestOpen()).initialText, "");
     assert.equal((await latestOpen()).publicSignature, "");

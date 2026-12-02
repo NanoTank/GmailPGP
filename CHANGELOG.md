@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6 experimental
+
+- Restore automatic personal signatures for new Gmail drafts that already have a draft ID. Remember handling within the open Gmail page so reopening a known draft respects a removed signature.
+
 ## 0.1.5 experimental
 
 - Move existing Gmail draft text to the protected editor after approval. Clear the original body only after the editor has received its copy.
