@@ -84,11 +84,15 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await page.evaluate(() => { window.fixtureState.hold = null; window.fixtureState.holdNext = true; });
     await button.click();
     await page.waitForFunction(() => window.fixtureState.hold !== null);
-    await editor.locator("[name=subjectbox]").fill("Changed subject");
+    await editor.evaluate(root => {
+      const recipient = document.createElement("span");
+      recipient.setAttribute("email", "changed@example.invalid");
+      root.prepend(recipient);
+    });
     await page.evaluate(() => window.fixtureState.hold());
-    await page.getByText("[subject_changed]", {exact: false}).waitFor();
+    await page.getByText("[recipients_changed]", {exact: false}).waitFor();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 0);
-    await editor.locator("[name=subjectbox]").fill("Subject");
+    await editor.locator("[email]").evaluate(node => node.remove());
 
     await page.evaluate(() => {
       window.fixtureState.hold = null;
@@ -153,7 +157,10 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       hidden.value = "fixture-draft";
       root.prepend(hidden);
       const old = root.querySelector('[name="subjectbox"]');
-      old.replaceWith(old.cloneNode(true));
+      const replacement = document.createElement("textarea");
+      replacement.name = "subject";
+      replacement.value = "Edited while signing";
+      old.replaceWith(replacement);
       const body = root.querySelector('[role="textbox"]');
       const wrapper = document.createElement("div");
       wrapper.append(...body.childNodes);
@@ -169,7 +176,7 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     assert.equal(await page.evaluate(() => window.fixtureState.calls.filter(call => call.op === "verify").at(-1).text), sent);
     await button.click();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 1);
-    assert.equal(await editor.locator("[name=subjectbox]").inputValue(), "Subject");
+    assert.equal(await editor.locator("[name=subject]").inputValue(), "Edited while signing");
     await page.evaluate(() => {
       const replacement = document.querySelector("#compose").cloneNode(true);
       replacement.id = "reply";
@@ -261,12 +268,14 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
       chip.hidden = true;
     });
     assert.equal((await deliver("validate_editor")).reply.ok, true);
-    await reply.evaluate(root => {
-      root.querySelector("[name=subjectbox]").value = "Changed subject";
+    await reply.locator('[name=subject]').fill("Edited before encryption");
+    assert.equal((await deliver("validate_editor")).reply.ok, true);
+    await reply.locator('[name=subject]').evaluate(old => {
+      const replacement = document.createElement("input");
+      replacement.name = "subjectbox";
+      replacement.value = "Restored by Gmail before ciphertext transfer";
+      old.replaceWith(replacement);
     });
-    assert.deepEqual((await deliver("validate_editor")).reply, {ok: false, phase: "validate", error: "subject_changed"});
-    await reply.getByText("[validate/subject_changed]", {exact: false}).waitFor();
-    await reply.locator('[name=subjectbox]').evaluate(node => { node.value = node.defaultValue; });
     const route = await deliver("sealed", ciphertext);
     assert.deepEqual(route.session.recipients, ["fixture@example.invalid"]);
     assert.equal(route.session.text, undefined);
@@ -274,6 +283,8 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     const replyBody = reply.getByRole("textbox", {name: "Message Body", exact: true});
     const replySend = reply.getByRole("button", {name: "Send (Ctrl-Enter)", exact: true});
     assert.equal(await replyBody.innerText(), ciphertext);
+    assert.equal(await reply.locator("[name=subjectbox]").inputValue(), "Restored by Gmail before ciphertext transfer");
+    await reply.locator("[name=subjectbox]").evaluate(node => node.remove());
     await replyBody.evaluate(node => node.append("changed during tab switch"));
     assert.deepEqual((await deliver("editor_ready")).reply, {ok: false, phase: "verify", error: "ciphertext_changed"});
     await reply.getByText("[verify/ciphertext_changed]", {exact: false}).waitFor();
@@ -296,9 +307,16 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     await replySend.click();
     assert.equal(await page.evaluate(() => window.fixtureState.sent.length), 2);
     await replyBody.evaluate(node => node.lastChild.remove());
+    await reply.evaluate(root => {
+      const subject = document.createElement("input");
+      subject.name = "subjectbox";
+      subject.value = "Edited after encryption";
+      root.prepend(subject);
+    });
     await replySend.click();
     await page.waitForFunction(() => window.fixtureState.sent.length === 3);
     assert.deepEqual(await page.evaluate(() => window.fixtureState.sent), [sent, "Reply", ciphertext]);
+    assert.equal(await reply.locator("[name=subjectbox]").inputValue(), "Edited after encryption");
     await page.evaluate(() => {
       const replacement = document.querySelector("#compose").cloneNode(true);
       replacement.id = "rich";

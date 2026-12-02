@@ -38,7 +38,6 @@ globalThis.PGP = (() => {
     send_disabled: ["Gmail disabled the Send button.", "Gmail hat die Schaltfläche Senden deaktiviert."],
     account_changed: ["The Gmail account changed.", "Das Gmail-Konto hat sich geändert."],
     draft_changed: ["The Gmail draft identifier changed.", "Die Gmail-Entwurfszuordnung hat sich geändert."],
-    subject_changed: ["The Gmail subject changed.", "Der Gmail-Betreff hat sich geändert."],
     sender_changed: ["The Gmail From field changed.", "Das Gmail-Absenderfeld hat sich geändert."],
     recipients_changed: ["The confirmed addresses or recipient fields changed.", "Die bestätigten Adressen oder Empfängerfelder haben sich geändert."],
     keys_changed: ["The OpenPGP key assignment changed.", "Die OpenPGP-Schlüsselzuordnung hat sich geändert."],

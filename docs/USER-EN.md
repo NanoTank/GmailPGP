@@ -12,6 +12,8 @@ Inline-PGP signs the body, including text signatures and quotes present in the e
 
 Create a blank Gmail draft with visible, confirmed recipients and no attachments. If Gmail automatically inserted a signature, remove it. Select **Encrypt** or click **Send** if encryption is already selected. Write confidential text in the protected extension tab and independently check each full recipient fingerprint. Confirm the draft has no attachments, then encrypt. GmailPGP verifies the inserted ciphertext and draft, returns to the original Gmail tab and closes the protected editor. Click **Send** in Gmail to deliver. GmailPGP checks the draft again immediately before handing it to Gmail.
 
+You can edit the subject after encryption. Gmail still sees the subject in clear text, and Inline-PGP leaves it unsigned.
+
 If the transfer fails, the protected editor retains your text while the tab remains open. Text previously entered in Gmail may already have been saved by Google.
 
 ## Email signatures

@@ -8,6 +8,10 @@
 4. Run `node tests/native-browser.mjs` to test the installed extension, Native Messaging connection and confirmed ASC import in a temporary Chromium profile with disposable GnuPG keyrings.
 5. Generate the archives with `./scripts/package.sh`. Optional output directory can be passed as the first argument.
 
+## 0.1.4 regression coverage
+
+The Chromium and Firefox fixtures change or replace the subject field while signing and before ciphertext transfer, remove the field during transfer verification, and edit the subject again before manual send. They also check that recipient and body changes still block delivery.
+
 ## 0.1.3 regression coverage
 
 The browser fixtures replace Gmail controls and alter contact metadata after signature removal and during the tab transition. They cover empty drafts with Send disabled, hidden recipients, actual subject or address changes, and ciphertext verification failures. The Chromium Native Messaging test also decrypts signed and unsigned ciphertext independently and checks that the original draft never receives the private editor text. Live Gmail acceptance remains separate.

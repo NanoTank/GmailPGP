@@ -12,6 +12,8 @@ Signiert wird ausschließlich der Nachrichtentext einschließlich der sichtbaren
 
 Lege einen leeren Gmail-Entwurf ohne Anhänge an. Trage die Empfänger ein, bestätige sie und halte die Empfängerfelder sichtbar. Entferne eine automatisch von Gmail eingefügte Signatur. Wähle **Verschlüsseln** oder klicke **Senden**, wenn Verschlüsselung bereits ausgewählt ist. Schreibe vertraulichen Text im geschützten Erweiterungs-Tab und prüfe jeden vollständigen Empfängerfingerabdruck unabhängig. Bestätige, dass der Entwurf keine Anhänge hat, und verschlüssele den Text. GmailPGP prüft das eingefügte Chiffrat und den Entwurf, wechselt zum ursprünglichen Gmail-Tab zurück und schließt den geschützten Editor. Verschicke die Nachricht in Gmail mit **Senden**. GmailPGP prüft den Entwurf direkt vor der Versandübergabe erneut.
 
+Du kannst den Betreff auch nach der Verschlüsselung ändern. Er bleibt sichtbar und ist weder verschlüsselt noch signiert.
+
 Bei einem Übernahmefehler bleibt der Text im geöffneten geschützten Editor erhalten. Zuvor in Gmail eingegebener Text wurde möglicherweise bereits bei Google gespeichert.
 
 ## E-Mail-Signaturen

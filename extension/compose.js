@@ -3,6 +3,7 @@
   const {normalized, canonical, comparableArmor, difference} = PGPComposeText;
   const ROOT = '[role="dialog"], .M9';
   const BODY = '[contenteditable="true"][role="textbox"], [contenteditable="plaintext-only"][role="textbox"]';
+  const SUBJECT = '[name="subjectbox" i], [name="subject" i]';
   const CONTROL = 'button, [role="button"], [role="menuitem"]';
   const TOOLBAR = '[role="toolbar"], .btC';
   const EMAIL = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
@@ -140,8 +141,8 @@
         !entries.some(([field, value]) => field === group && value === email);
     });
     if (unrecognized) return {issue: "recipient_unrecognized"};
-    const fields = [...root.querySelectorAll('input:not([type="hidden"]):not([name="subjectbox" i]):not([name="subject" i]), textarea:not([name="subjectbox" i]):not([name="subject" i])')]
-      .filter(field => !own(field) && !body.contains(field));
+    const fields = [...root.querySelectorAll('input:not([type="hidden"]), textarea')]
+      .filter(field => !own(field) && !body.contains(field) && !field.matches(SUBJECT));
     if (fields.some(field => field.value.trim() && !field.closest(fromSelector))) return {issue: "unconfirmed"};
     if (entries.length > 31 || !entries.every(([, email]) => address(email))) return {issue: "recipient_invalid"};
     // Collapsing headers may hide the original chips, but cannot substitute an address
@@ -236,7 +237,7 @@
     const [body] = bodies;
     const [button] = buttons;
     const actual = encryptionSnapshot(root, body);
-    for (const field of ["account", "subject", "sender", "keys"]) {
+    for (const field of ["account", "sender", "keys"]) {
       if (actual[field] !== state.route[field]) return field + "_changed";
     }
     if (state.route.draft.length && JSON.stringify(actual.draft) !== JSON.stringify(state.route.draft)) return "draft_changed";
@@ -483,7 +484,6 @@
       !body.contains(node) && !own(node) && node.closest(ROOT) === root &&
       !node.closest('[role="menu"], [role="listbox"]'));
     const owner = account();
-    const subjects = local('input[name="subjectbox" i], input[name="subject" i], textarea[name="subjectbox" i], textarea[name="subject" i]');
     const senders = local(fromSelector).flatMap(node => {
       const identities = [node.getAttribute("email"), node.value, ...[...node.querySelectorAll("[email]")].map(child => child.getAttribute("email"))]
         .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
@@ -493,17 +493,16 @@
     return {
       owner,
       account: JSON.stringify([location.pathname, owner]),
-      subject: JSON.stringify(subjects.map(node => node.value).filter(Boolean).sort()),
       sender: JSON.stringify([...new Set(senders.filter(Boolean))].sort()),
       draft: [...new Set(local('input[name="draft" i], input[name="draftid" i]').map(node => node.value).filter(Boolean))].sort(),
       keys: JSON.stringify([prefs.ownKey, signKey, !owner && Object.keys(prefs.accounts).length > 0]),
     };
   }
   function snapshot(root, body) {
-    const names = '[name="subjectbox" i], [name="subject" i], [name="from" i], [name="to" i], [name="cc" i], [name="bcc" i]';
-    const headers = {account: account(), subject: [], sender: [], recipients: []};
+    const names = '[name="from" i], [name="to" i], [name="cc" i], [name="bcc" i]';
+    const headers = {account: account(), sender: [], recipients: []};
     for (const node of root.querySelectorAll(`[email], [data-hovercard-id], ${names}, input:not([type="hidden"]), textarea`)) {
-      if (body.contains(node) || own(node) || node.closest(ROOT) !== root) continue;
+      if (body.contains(node) || own(node) || node.closest(ROOT) !== root || node.matches(SUBJECT)) continue;
       const name = node.getAttribute("name")?.toLowerCase();
       const email = node.getAttribute("email") ?? "";
       const hover = node.getAttribute("data-hovercard-id") ?? "";
@@ -513,8 +512,7 @@
       const groupLabel = group?.getAttribute("aria-label")?.toLowerCase();
       const field = group?.getAttribute("name")?.toLowerCase() ??
         ({an: "to", von: "from", to: "to", cc: "cc", bcc: "bcc", from: "from"})[groupLabel] ?? "";
-      if (name === "subjectbox" || name === "subject") headers.subject.push(value);
-      else if (field === "from") headers.sender.push([value, email, hover, node.textContent]);
+      if (field === "from") headers.sender.push([value, email, hover, node.textContent]);
       else if (email || hover || value) headers.recipients.push([field, name ?? "", email, hover, value]);
     }
     return Object.fromEntries(Object.entries(headers).map(([field, value]) => [field, JSON.stringify(value)]));
@@ -528,7 +526,6 @@
     state_changed: ["The protected draft session changed.", "Die geschützte Entwurfssitzung hat sich geändert."],
     protection_changed: ["Signing settings changed during the operation.", "Die Signatureinstellungen wurden während des Vorgangs geändert."],
     account_changed: ["The Gmail account changed during signing.", "Das Gmail-Konto hat sich beim Signieren geändert."],
-    subject_changed: ["The subject changed during signing.", "Der Betreff hat sich beim Signieren geändert."],
     sender_changed: ["The From field changed during signing.", "Das Absenderfeld hat sich beim Signieren geändert."],
     recipients_changed: ["Recipient fields changed during signing.", "Die Empfängerfelder haben sich beim Signieren geändert."],
     body_format_changed: ["Unsupported formatting appeared in the draft.", "Im Entwurf ist ein nicht unterstütztes Format aufgetreten."],
@@ -562,7 +559,7 @@
     signingCheck(states.get(root) === state && !state.encrypt && state.sign, "state_changed");
     signingCheck(prefs?.enabled && signerSettings() === selection, "protection_changed");
     const now = snapshot(root, body);
-    for (const field of ["account", "subject", "sender", "recipients"]) {
+    for (const field of ["account", "sender", "recipients"]) {
       signingCheck(headers[field] === now[field], field + "_changed");
     }
   }

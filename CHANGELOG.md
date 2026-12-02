@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.4 experimental
+
+- Allow Gmail subject edits and subject field replacement during signing, encryption, ciphertext transfer, and before manual send. The subject remains outside Inline-PGP protection.
+
 ## 0.1.3 experimental
 
 - Keep protected encryption bound to the original Gmail compose root across control replacement and collapsed recipient headers.
